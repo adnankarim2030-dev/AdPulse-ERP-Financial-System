@@ -1,4 +1,4 @@
-import React, { useState, useRef } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Printer, Download, FileText, X } from "lucide-react";
 
@@ -39,6 +39,49 @@ function pageContentHeightMm(size, orientation, marginStr) {
   return Math.max(100, pageH - m * 2);
 }
 
+function formatAsOfDate(dateStr) {
+  const raw = dateStr || new Date().toISOString().slice(0, 10);
+  const dt = new Date(raw);
+  if (isNaN(dt.getTime())) return raw;
+  const day = dt.getDate();
+  const suffix = (day % 10 === 1 && day !== 11) ? "st" : (day % 10 === 2 && day !== 12) ? "nd" : (day % 10 === 3 && day !== 13) ? "rd" : "th";
+  const month = dt.toLocaleDateString("en-GB", { month: "long" }).toUpperCase();
+  const year = dt.getFullYear();
+  return `${day}${suffix} ${month} ${year}`;
+}
+
+function formatShortCashDate(dateStr) {
+  if (!dateStr) return "—";
+  const dt = new Date(dateStr);
+  if (isNaN(dt.getTime())) return dateStr;
+  const day = dt.getDate();
+  const mon = dt.toLocaleDateString("en-GB", { month: "short" });
+  const yr = String(dt.getFullYear()).slice(-2);
+  return `${day}-${mon}-${yr}`;
+}
+
+function buildCashSummaryVaults(vaultBreakdown, accountObj, closingBalance) {
+  if (Array.isArray(vaultBreakdown) && vaultBreakdown.length > 0) {
+    return vaultBreakdown.map(v => ({
+      id: v.id,
+      bankName: v.bankName,
+      balance: Number(v.balance) || 0
+    }));
+  }
+  if (accountObj) {
+    return [{
+      id: accountObj.id || "cash-vault",
+      bankName: accountObj.bankName || "Petty Cash",
+      balance: Number(closingBalance) || 0
+    }];
+  }
+  return [];
+}
+
+function isOpeningRowFlag(row) {
+  return Boolean(row && (row.isBroughtForward || row.isOpeningRow || String(row.reference || "").startsWith("OB-")));
+}
+
 export function exportCashBankStatementToExcel({
   accountLabel,
   accountObj,
@@ -50,11 +93,108 @@ export function exportCashBankStatementToExcel({
   closingBalance,
   rows = [],
   vaultBreakdown = [],
-  pdcProjection = null
+  pdcProjection = null,
+  isCashSheet = false
 }) {
   const pkr = (val) => "PKR " + (Number(val) || 0).toLocaleString("en-PK", { minimumFractionDigits: 0, maximumFractionDigits: 0 });
   const safeName = (accountLabel || "Cash_Bank_Ledger").replace(/[^a-zA-Z0-9]/g, "_");
   const periodText = (dateFrom || dateTo) ? `${dateFrom || "Start"} to ${dateTo || "Present"}` : "All Dates (Complete Ledger)";
+
+  if (isCashSheet) {
+    const cashVaults = buildCashSummaryVaults(vaultBreakdown, accountObj, closingBalance);
+    const totalCash = cashVaults.length > 0
+      ? cashVaults.reduce((s, v) => s + (Number(v.balance) || 0), 0)
+      : (Number(closingBalance) || 0);
+    const asOfText = `As of ${formatAsOfDate(dateTo)}`;
+    const headerRowCount = Math.max(3, cashVaults.length + 1);
+
+    let topRowsHtml = "";
+    for (let i = 0; i < headerRowCount; i++) {
+      let leftCell = `<td colspan="4" style="border:none; text-align:center;"></td>`;
+      if (i === 0) {
+        leftCell = `<td colspan="4" style="border:none; text-align:center; font-size:15pt; font-weight:bold; color:#000000; padding:4px;">Adpulse IMC (Pvt.) Ltd</td>`;
+      } else if (i === 1) {
+        leftCell = `<td colspan="4" style="border:none; text-align:center; font-size:13pt; font-weight:bold; color:#000000; padding:3px;">CASH SHEET</td>`;
+      } else if (i === 2) {
+        leftCell = `<td colspan="4" style="border:none; text-align:center; font-size:11pt; font-weight:bold; color:#000000; padding:3px;">${asOfText}${dateFrom ? ` (From ${formatShortCashDate(dateFrom)})` : ""}</td>`;
+      }
+
+      let rightCells = `<td colspan="2" style="border:none;"></td><td colspan="2" style="border:none;"></td>`;
+      if (i < cashVaults.length) {
+        const v = cashVaults[i];
+        rightCells = `
+          <td colspan="2" style="border:1px solid #000000; text-align:center; font-weight:bold; font-size:11pt; padding:4px 8px; background:#FFFFFF;">${v.bankName}</td>
+          <td colspan="2" style="border:1px solid #000000; text-align:right; font-weight:bold; font-size:11pt; padding:4px 8px; background:#FFFFFF; color:${v.balance < 0 ? "#DC2626" : "#000000"}; mso-number-format:'\\#\\,\\#\\#0';">${v.balance}</td>
+        `;
+      } else if (i === cashVaults.length) {
+        rightCells = `
+          <td colspan="2" style="border:1.5px solid #000000; text-align:center; font-weight:bold; font-size:12pt; padding:5px 8px; background:#F1F5F9;">Total Cash</td>
+          <td colspan="2" style="border:1.5px solid #000000; text-align:right; font-weight:bold; font-size:12pt; padding:5px 8px; background:#F1F5F9; color:${totalCash < 0 ? "#DC2626" : "#000000"}; mso-number-format:'\\#\\,\\#\\#0';">${totalCash}</td>
+        `;
+      }
+      topRowsHtml += `<tr>${leftCell}${rightCells}</tr>`;
+    }
+
+    let cashHtml = `
+      <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
+      <head><meta charset="UTF-8"></head>
+      <body>
+        <table style="border-collapse:collapse; font-family:Calibri, sans-serif; font-size:11pt;">
+          ${topRowsHtml}
+          <tr><td colspan="8" style="height:10px; border:none;"></td></tr>
+          <tr style="background:#8DB4E2; color:#FFFFFF; font-weight:bold; text-align:center;">
+            <th style="border:1px solid #000000; padding:6px;">Sr. No</th>
+            <th style="border:1px solid #000000; padding:6px;">Date</th>
+            <th style="border:1px solid #000000; padding:6px;">Description</th>
+            <th style="border:1px solid #000000; padding:6px;">Office</th>
+            <th style="border:1px solid #000000; padding:6px;">Category / Ref</th>
+            <th style="border:1px solid #000000; padding:6px;">Paid</th>
+            <th style="border:1px solid #000000; padding:6px;">Receive</th>
+            <th style="border:1px solid #000000; padding:6px;">Balance</th>
+          </tr>
+    `;
+
+    rows.forEach((r, idx) => {
+      const isOp = isOpeningRowFlag(r);
+      const paidVal = !isOp && r.credit > 0 ? r.credit : "";
+      const recvVal = !isOp && r.debit > 0 ? r.debit : "";
+      cashHtml += `
+        <tr style="${isOp ? "background:#F8FAFC; font-weight:bold;" : ""}">
+          <td style="border:1px solid #000000; text-align:center; padding:4px;">${idx + 1}</td>
+          <td style="border:1px solid #000000; text-align:center; padding:4px;">${formatShortCashDate(r.date)}</td>
+          <td style="border:1px solid #000000; padding:4px 6px;">${r.description || "—"}${r.memo && r.memo !== r.description ? ` (${r.memo})` : ""}</td>
+          <td style="border:1px solid #000000; text-align:center; padding:4px;">${r.bankName || "—"}</td>
+          <td style="border:1px solid #000000; text-align:center; font-family:monospace; padding:4px;">${r.reference || "—"}</td>
+          <td style="border:1px solid #000000; text-align:right; padding:4px 6px; mso-number-format:'\\#\\,\\#\\#0';">${paidVal}</td>
+          <td style="border:1px solid #000000; text-align:right; padding:4px 6px; mso-number-format:'\\#\\,\\#\\#0';">${recvVal}</td>
+          <td style="border:1px solid #000000; text-align:right; font-weight:bold; padding:4px 6px; mso-number-format:'\\#\\,\\#\\#0';">${r.runningBalance || 0}</td>
+        </tr>
+      `;
+    });
+
+    cashHtml += `
+          <tr style="background:#EFF6FF; font-weight:bold;">
+            <td colspan="5" style="border:1px solid #000000; text-align:right; padding:6px;">TOTAL</td>
+            <td style="border:1px solid #000000; text-align:right; padding:6px; mso-number-format:'\\#\\,\\#\\#0';">${totalPayments}</td>
+            <td style="border:1px solid #000000; text-align:right; padding:6px; mso-number-format:'\\#\\,\\#\\#0';">${totalDeposits}</td>
+            <td style="border:1px solid #000000; text-align:right; padding:6px; mso-number-format:'\\#\\,\\#\\#0';">${closingBalance}</td>
+          </tr>
+        </table>
+      </body>
+      </html>
+    `;
+
+    const blob = new Blob([cashHtml], { type: "application/vnd.ms-excel" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `AdPulse_Cash_Sheet_${safeName}_${new Date().toISOString().slice(0, 10)}.xls`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    return;
+  }
 
   let vaultBreakdownHtml = "";
   if (Array.isArray(vaultBreakdown) && vaultBreakdown.length > 0) {
@@ -111,7 +251,7 @@ export function exportCashBankStatementToExcel({
         </tr>
         ${accountObj ? `
         <tr>
-          <td colspan="4"><b>Account Title:</b> ${accountObj.accountTitle || "AdPulse IMC Pvt Ltd"} | <b>A/C No:</b> ${accountObj.accountNumber || "N/A"}</td>
+          <td colspan="4"><b>Account Title:</b> ${accountObj.accountTitle || accountObj.bankName || "—"} | <b>A/C No:</b> ${accountObj.accountNumber || "N/A"}</td>
           <td colspan="4"><b>Branch:</b> ${accountObj.branch || "Karachi"} | <b>Type:</b> ${accountObj.accountType || "Bank Account"}</td>
         </tr>
         ` : ""}
@@ -135,15 +275,16 @@ export function exportCashBankStatementToExcel({
   `;
 
   rows.forEach((r, idx) => {
+    const isOp = isOpeningRowFlag(r);
     html += `
-      <tr>
+      <tr style="${isOp ? "background:#FFFBEB; font-weight:bold;" : ""}">
         <td style="text-align:center;">${r.isBroughtForward ? "—" : idx + 1}</td>
         <td style="text-align:center;">${r.date || "—"}</td>
         <td style="text-align:center; font-family:monospace;">${r.reference || "—"}</td>
         <td>${r.bankName || "—"}</td>
         <td>${r.description || "—"}${r.memo && r.memo !== r.description ? ` (${r.memo})` : ""}</td>
-        <td style="text-align:right; mso-number-format:'\\#\\,\\#\\#0';">${!r.isBroughtForward && r.debit > 0 ? r.debit : 0}</td>
-        <td style="text-align:right; mso-number-format:'\\#\\,\\#\\#0';">${!r.isBroughtForward && r.credit > 0 ? r.credit : 0}</td>
+        <td style="text-align:right; mso-number-format:'\\#\\,\\#\\#0';">${!isOp && r.debit > 0 ? r.debit : 0}</td>
+        <td style="text-align:right; mso-number-format:'\\#\\,\\#\\#0';">${!isOp && r.credit > 0 ? r.credit : 0}</td>
         <td style="text-align:right; font-weight:bold; mso-number-format:'\\#\\,\\#\\#0';">${r.runningBalance || 0}</td>
       </tr>
     `;
@@ -185,15 +326,24 @@ export default function CashBankStatementPrintModal({
   rows = [],
   vaultBreakdown = [],
   pdcProjection = null,
+  isCashSheet = false,
   onClose
 }) {
+  const [sheetFormat, setSheetFormat] = useState(isCashSheet ? "cash_sheet" : "bank_statement");
   const [pageSize, setPageSize] = useState("A4");
   const [pageOrientation, setPageOrientation] = useState("portrait");
   const [pageMargin, setPageMargin] = useState("8mm");
   const [printScale, setPrintScale] = useState("100%");
   const printRef = useRef(null);
 
+  useEffect(() => {
+    setSheetFormat(isCashSheet ? "cash_sheet" : "bank_statement");
+  }, [isCashSheet]);
+
+  const isBossCashSheet = sheetFormat === "cash_sheet";
+
   const pkr = (val) => "PKR " + (Number(val) || 0).toLocaleString("en-PK", { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+  const numFmt = (val) => (Number(val) || 0).toLocaleString("en-PK", { minimumFractionDigits: 0, maximumFractionDigits: 0 });
   const fmtDate = (d) => {
     if (!d) return "—";
     try {
@@ -213,16 +363,22 @@ export default function CashBankStatementPrintModal({
     ? `CB-${String(accountObj.accountNumber).slice(-6).toUpperCase()}`
     : `CB-${new Date().getFullYear().toString().slice(-2)}-ALL`;
 
+  const cashVaultsSummary = buildCashSummaryVaults(vaultBreakdown, accountObj, closingBalance);
+  const totalCashSummary = cashVaultsSummary.length > 0
+    ? cashVaultsSummary.reduce((s, v) => s + (Number(v.balance) || 0), 0)
+    : (Number(closingBalance) || 0);
+
   const handleExportPDF = () => {
     const printEl = printRef.current;
     if (!printEl) return;
     const safeName = (accountLabel || "Cash_Bank_Statement").replace(/[^a-zA-Z0-9]/g, "_");
+    const filePrefix = isBossCashSheet ? "AdPulse_Cash_Sheet" : "Cash_Bank_Statement";
 
     const triggerPdf = () => {
       if (window.html2pdf) {
         const opt = {
           margin: 6,
-          filename: `Cash_Bank_Statement_${safeName}_${new Date().toISOString().slice(0, 10)}.pdf`,
+          filename: `${filePrefix}_${safeName}_${new Date().toISOString().slice(0, 10)}.pdf`,
           image: { type: "jpeg", quality: 0.98 },
           html2canvas: { scale: 2, useCORS: true },
           jsPDF: { unit: "mm", format: (pageSize || "A4").toLowerCase(), orientation: pageOrientation || "portrait" }
@@ -256,7 +412,8 @@ export default function CashBankStatementPrintModal({
       closingBalance,
       rows,
       vaultBreakdown,
-      pdcProjection
+      pdcProjection,
+      isCashSheet: isBossCashSheet
     });
   };
 
@@ -288,6 +445,19 @@ export default function CashBankStatementPrintModal({
           color: #000000 !important;
           border: 1px solid #000000 !important;
           text-transform: uppercase !important;
+        }
+        .statement-print-portal .print-area table.cash-sheet-ledger-table th {
+          background: #8DB4E2 !important;
+          color: #FFFFFF !important;
+          text-transform: none !important;
+          font-size: 9.5px !important;
+          padding: 6px 4px !important;
+          -webkit-print-color-adjust: exact !important;
+          print-color-adjust: exact !important;
+        }
+        .statement-print-portal .print-area table.cash-sheet-summary-table td {
+          font-size: 10px !important;
+          padding: 4px 8px !important;
         }
         .statement-print-portal .print-area td {
           font-size: 9px !important;
@@ -396,13 +566,24 @@ export default function CashBankStatementPrintModal({
           }
         }
       `}</style>
-      <div className="modal" style={{ width: 960, maxWidth: "98vw", maxHeight: "94vh", overflowY: "auto", background: "var(--card-bg, #0F172A)", borderRadius: 12, border: "1px solid #334155" }} onClick={e => e.stopPropagation()}>
+      <div className="modal" style={{ width: 980, maxWidth: "98vw", maxHeight: "94vh", overflowY: "auto", background: "var(--card-bg, #0F172A)", borderRadius: 12, border: "1px solid #334155" }} onClick={e => e.stopPropagation()}>
         {/* MODAL TOP TOOLBAR */}
         <div className="no-print-header" style={{ background: "#1E293B", padding: "12px 18px", borderBottom: "1px solid #334155", color: "#fff", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <span style={{ fontWeight: 800, fontSize: 14, color: "#38BDF8", display: "flex", alignItems: "center", gap: 6 }}>
-              <FileText size={18} /> Cash &amp; Bank Statement Print Preview (Invoice Format)
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <span style={{ fontWeight: 800, fontSize: 14, color: isBossCashSheet ? "#34D399" : "#38BDF8", display: "flex", alignItems: "center", gap: 6 }}>
+              <FileText size={18} /> {isBossCashSheet ? "Cash Sheet Print Preview (Management Format)" : "Cash & Bank Statement Print Preview"}
             </span>
+            <div style={{ display: "flex", alignItems: "center", gap: 5, background: isBossCashSheet ? "#064E3B" : "#0F172A", padding: "4px 8px", borderRadius: 8, border: isBossCashSheet ? "1px solid #10B981" : "1px solid #334155" }}>
+              <span style={{ fontSize: 11, color: "#94A3B8", fontWeight: 700 }}>Format:</span>
+              <select
+                value={sheetFormat}
+                onChange={e => setSheetFormat(e.target.value)}
+                style={{ background: "transparent", border: "none", color: "#FFF", fontSize: 12, fontWeight: 700, cursor: "pointer" }}
+              >
+                <option value="cash_sheet" style={{ background: "#1E293B", color: "#FFFFFF" }}>💵 Cash Sheet (Boss Format)</option>
+                <option value="bank_statement" style={{ background: "#1E293B", color: "#FFFFFF" }}>🏦 Bank Statement Format</option>
+              </select>
+            </div>
           </div>
 
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
@@ -456,197 +637,349 @@ export default function CashBankStatementPrintModal({
           </div>
         </div>
 
-        {/* PRINTABLE AREA CONTAINER (A4 Paper Box - Official Invoice Style) */}
+        {/* PRINTABLE AREA CONTAINER */}
         <div className="print-wrapper" style={{ padding: "20px", display: "flex", justifyContent: "center", background: "#334155" }}>
           <div ref={printRef} className="print-area" style={{ background: "#ffffff", color: "#000000", width: "100%", maxWidth: "820px", minHeight: "272mm", padding: "18px 22px", fontFamily: "'Calibri', 'Inter', sans-serif", display: "flex", flexDirection: "column", justifyContent: "space-between", boxSizing: "border-box", boxShadow: "0 8px 24px rgba(0,0,0,0.25)", borderRadius: 2 }}>
-            <div>
-              {/* 1. HEADER SECTION (Matches Official Invoice Layout) */}
-              <div style={{ display: "grid", gridTemplateColumns: "1fr auto 1fr", alignItems: "center", marginBottom: 12, borderBottom: "1px solid #000000", paddingBottom: 8 }}>
-                <div style={{ display: "flex", alignItems: "center" }}>
-                  <img src="./logo.png" alt="AdPulse Logo" style={{ height: 68, maxHeight: 72, width: "auto", objectFit: "contain" }} onError={(e) => { e.target.style.display = "none"; }} />
-                </div>
-
-                <div style={{ textAlign: "center", padding: "0 10px" }}>
-                  <h2 style={{ fontSize: 14, fontWeight: 700, margin: 0, textTransform: "uppercase", letterSpacing: "0.4px", color: "#000000", textDecoration: "underline" }}>
-                    CASH &amp; BANK ACCOUNT STATEMENT
-                  </h2>
-                  <div style={{ fontSize: 8.5, color: "#000000", marginTop: 3, fontWeight: 700 }}>
-                    AdPulse IMC (Private) Ltd | SRB # S9940258-8 | NTN # 9940258-8
-                  </div>
-                </div>
-
-                <div style={{ textAlign: "right", fontSize: 9.5, lineHeight: 1.4, color: "#000000" }}>
-                  <div><b>DATE:</b> {fmtDate(new Date().toISOString().slice(0, 10))}</div>
-                  <div><b>STATEMENT NO:</b> {stmtCode}</div>
-                  <div><b>PERIOD:</b> {periodDisplay}</div>
-                </div>
-              </div>
-
-              {/* 2. ACCOUNT DETAILS STRIP (Matches Invoice Black Bordered Info Strip) */}
-              <div style={{ border: "1px solid #000000", padding: "6px 10px", marginBottom: 10, display: "grid", gridTemplateColumns: "1.3fr 1.1fr 0.9fr", gap: 8, fontSize: 9.5, color: "#000000", lineHeight: 1.4 }}>
-                <div>
-                  <div><b>ACCOUNT / VAULT:</b> <span style={{ fontWeight: 700 }}>{accountObj ? accountObj.bankName : accountLabel}</span></div>
-                  <div><b>ACCOUNT TITLE:</b> {accountObj ? (accountObj.accountTitle || "AdPulse IMC (Pvt) Ltd") : "AdPulse IMC (Private) Ltd"}</div>
-                </div>
-                <div>
-                  <div><b>ACCOUNT NO:</b> {accountObj ? (accountObj.accountNumber || "N/A") : "Multiple / Consolidated"}</div>
-                  <div><b>IBAN / BRANCH:</b> {accountObj ? `${accountObj.iban && accountObj.iban !== "N/A" ? accountObj.iban + " | " : ""}${accountObj.branch || "Karachi"}` : "Karachi Head Office & Branches"}</div>
-                </div>
-                <div style={{ textAlign: "right" }}>
-                  <div><b>ACCOUNT TYPE:</b> {accountObj ? (accountObj.accountType || "Current Account") : "Treasury Ledger"}</div>
-                  <div><b>CLOSING BALANCE:</b> <span style={{ fontWeight: 800 }}>{pkr(closingBalance)}</span></div>
-                </div>
-              </div>
-
-              {/* 3. SUMMARY METRIC BOXES (Crisp Black Borders) */}
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6, marginBottom: 10 }}>
-                <div style={{ border: "1px solid #000000", padding: "5px 8px", textAlign: "center" }}>
-                  <div style={{ fontSize: 8, fontWeight: 700, textTransform: "uppercase", color: "#000000" }}>OPENING BALANCE (B/F)</div>
-                  <div style={{ fontSize: 10.5, fontWeight: 700, color: "#000000", marginTop: 2 }}>{pkr(openingBalance)}</div>
-                </div>
-                <div style={{ border: "1px solid #000000", padding: "5px 8px", textAlign: "center" }}>
-                  <div style={{ fontSize: 8, fontWeight: 700, textTransform: "uppercase", color: "#000000" }}>TOTAL DEPOSITS (IN +)</div>
-                  <div style={{ fontSize: 10.5, fontWeight: 700, color: "#000000", marginTop: 2 }}>{pkr(totalDeposits)}</div>
-                </div>
-                <div style={{ border: "1px solid #000000", padding: "5px 8px", textAlign: "center" }}>
-                  <div style={{ fontSize: 8, fontWeight: 700, textTransform: "uppercase", color: "#000000" }}>TOTAL PAYMENTS (OUT -)</div>
-                  <div style={{ fontSize: 10.5, fontWeight: 700, color: "#000000", marginTop: 2 }}>{pkr(totalPayments)}</div>
-                </div>
-                <div style={{ border: "1.5px solid #000000", padding: "5px 8px", textAlign: "center", background: "#F8FAFC" }}>
-                  <div style={{ fontSize: 8, fontWeight: 800, textTransform: "uppercase", color: "#000000" }}>CLOSING BALANCE</div>
-                  <div style={{ fontSize: 11, fontWeight: 800, color: "#000000", marginTop: 2 }}>{pkr(closingBalance)}</div>
-                </div>
-              </div>
-
-              {/* 3B. INDIVIDUAL AVAILABLE BALANCES BREAKDOWN (For All Cash / All Banks / Combined Statements) */}
-              {Array.isArray(vaultBreakdown) && vaultBreakdown.length > 0 && (
-                <div style={{ border: "1px solid #000000", marginBottom: 10, padding: "6px 8px", background: "#F8FAFC" }}>
-                  <div style={{ fontSize: 8.5, fontWeight: 800, textTransform: "uppercase", marginBottom: 5, letterSpacing: "0.3px", color: "#000000" }}>
-                    INDIVIDUAL AVAILABLE BALANCES BREAKDOWN ({vaultBreakdown.length} VAULTS / ACCOUNTS)
-                  </div>
-                  <div style={{ display: "grid", gridTemplateColumns: `repeat(${Math.min(vaultBreakdown.length, 4)}, 1fr)`, gap: 5 }}>
-                    {vaultBreakdown.map((v, i) => (
-                      <div key={v.id || i} style={{ border: "1px solid #000000", background: "#FFFFFF", padding: "4px 6px", textAlign: "center" }}>
-                        <div style={{ fontSize: 7.5, fontWeight: 700, color: "#000000", textTransform: "uppercase", lineHeight: 1.2 }}>{v.bankName}</div>
-                        <div style={{ fontSize: 9.5, fontWeight: 800, color: v.balance < 0 ? "#A81C1C" : "#000000", marginTop: 2 }}>{pkr(v.balance)}</div>
+            {isBossCashSheet ? (
+              /* ==================== BOSS / MANAGEMENT CASH SHEET FORMAT ==================== */
+              <div>
+                {/* 1. CASH SHEET TOP HEADER (Logo + Title Left | Vault Cash Balances Table Right) */}
+                <div style={{ display: "grid", gridTemplateColumns: "1.1fr 1fr", gap: 14, alignItems: "center", marginBottom: 14 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+                    <img src="./logo.png" alt="AdPulse Logo" style={{ height: 74, maxHeight: 78, width: "auto", objectFit: "contain" }} onError={(e) => { e.target.style.display = "none"; }} />
+                    <div style={{ flex: 1, textAlign: "center" }}>
+                      <div style={{ fontSize: 15, fontWeight: 800, color: "#000000", lineHeight: 1.25 }}>
+                        Adpulse IMC (Pvt.) Ltd
                       </div>
-                    ))}
+                      <div style={{ fontSize: 13.5, fontWeight: 800, color: "#000000", letterSpacing: "0.6px", marginTop: 4 }}>
+                        CASH SHEET
+                      </div>
+                      <div style={{ fontSize: 11, fontWeight: 700, color: "#000000", marginTop: 4 }}>
+                        As of {formatAsOfDate(dateTo)}
+                      </div>
+                      {dateFrom && (
+                        <div style={{ fontSize: 9, fontWeight: 600, color: "#334155", marginTop: 2 }}>
+                          Period: {fmtDate(dateFrom)} to {dateTo ? fmtDate(dateTo) : "Present"}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* TOP-RIGHT INDIVIDUAL CASH VAULTS + TOTAL CASH TABLE */}
+                  <div>
+                    <table className="cash-sheet-summary-table" style={{ width: "100%", borderCollapse: "collapse", border: "1px solid #000000" }}>
+                      <colgroup>
+                        <col style={{ width: "62%" }} />
+                        <col style={{ width: "38%" }} />
+                      </colgroup>
+                      <tbody>
+                        {cashVaultsSummary.map((v, i) => (
+                          <tr key={v.id || i}>
+                            <td style={{ border: "1px solid #000000", textAlign: "center", fontWeight: 700, color: "#000000" }}>
+                              {v.bankName}
+                            </td>
+                            <td style={{ border: "1px solid #000000", textAlign: "right", fontWeight: 700, color: v.balance < 0 ? "#A81C1C" : "#000000" }}>
+                              {numFmt(v.balance)}
+                            </td>
+                          </tr>
+                        ))}
+                        <tr style={{ background: "#F1F5F9" }}>
+                          <td style={{ border: "1.5px solid #000000", textAlign: "center", fontWeight: 800, fontSize: 11, color: "#000000" }}>
+                            Total Cash
+                          </td>
+                          <td style={{ border: "1.5px solid #000000", textAlign: "right", fontWeight: 800, fontSize: 11.5, color: totalCashSummary < 0 ? "#A81C1C" : "#000000" }}>
+                            {numFmt(totalCashSummary)}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
                   </div>
                 </div>
-              )}
 
-              {/* 4. TRANSACTIONS TABLE (Matches Official Invoice Table Grid) */}
-              <table style={{ width: "100%", borderCollapse: "collapse", marginBottom: 10, fontSize: 9, border: "1px solid #000000", tableLayout: "fixed" }}>
-                <colgroup>
-                  <col style={{ width: "5%" }} />
-                  <col style={{ width: "11%" }} />
-                  <col style={{ width: "13%" }} />
-                  <col style={{ width: "14%" }} />
-                  <col style={{ width: "24%" }} />
-                  <col style={{ width: "11%" }} />
-                  <col style={{ width: "11%" }} />
-                  <col style={{ width: "11%" }} />
-                </colgroup>
-                <thead>
-                  <tr>
-                    <th style={{ border: "1px solid #000000", padding: "5px 3px", textAlign: "center" }}>S.NO</th>
-                    <th style={{ border: "1px solid #000000", padding: "5px 3px", textAlign: "center" }}>DATE</th>
-                    <th style={{ border: "1px solid #000000", padding: "5px 3px", textAlign: "center" }}>REF / VCH #</th>
-                    <th style={{ border: "1px solid #000000", padding: "5px 3px", textAlign: "center" }}>ACCOUNT / VAULT</th>
-                    <th style={{ border: "1px solid #000000", padding: "5px 5px", textAlign: "left" }}>PARTICULARS / DESCRIPTION</th>
-                    <th style={{ border: "1px solid #000000", padding: "4px 4px", textAlign: "right", lineHeight: 1.15 }}>DEPOSIT / IN<br />(PKR)</th>
-                    <th style={{ border: "1px solid #000000", padding: "4px 4px", textAlign: "right", lineHeight: 1.15 }}>PAYMENT / OUT<br />(PKR)</th>
-                    <th style={{ border: "1px solid #000000", padding: "4px 4px", textAlign: "right", lineHeight: 1.15 }}>BALANCE<br />(PKR)</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.length === 0 ? (
+                {/* 2. CASH SHEET LEDGER TABLE (Clean Blue Header Matching Management Excel) */}
+                <table className="cash-sheet-ledger-table" style={{ width: "100%", borderCollapse: "collapse", marginBottom: 10, fontSize: 9.2, border: "1px solid #000000", tableLayout: "fixed" }}>
+                  <colgroup>
+                    <col style={{ width: "6%" }} />
+                    <col style={{ width: "10%" }} />
+                    <col style={{ width: "28%" }} />
+                    <col style={{ width: "14%" }} />
+                    <col style={{ width: "12%" }} />
+                    <col style={{ width: "10%" }} />
+                    <col style={{ width: "10%" }} />
+                    <col style={{ width: "10%" }} />
+                  </colgroup>
+                  <thead>
                     <tr>
-                      <td colSpan={8} style={{ border: "1px solid #000000", textAlign: "center", padding: 14, color: "#000000" }}>
-                        No cash or bank transactions recorded within this date range.
-                      </td>
+                      <th style={{ border: "1px solid #000000", textAlign: "center" }}>Sr. No</th>
+                      <th style={{ border: "1px solid #000000", textAlign: "center" }}>Date</th>
+                      <th style={{ border: "1px solid #000000", textAlign: "left" }}>Description</th>
+                      <th style={{ border: "1px solid #000000", textAlign: "center" }}>Office</th>
+                      <th style={{ border: "1px solid #000000", textAlign: "center" }}>Ref / Vch #</th>
+                      <th style={{ border: "1px solid #000000", textAlign: "right" }}>Paid</th>
+                      <th style={{ border: "1px solid #000000", textAlign: "right" }}>Receive</th>
+                      <th style={{ border: "1px solid #000000", textAlign: "right" }}>Balance</th>
                     </tr>
-                  ) : (
-                    rows.map((row, idx) => (
-                      <tr key={row.key || idx} style={row.isBroughtForward ? { fontWeight: 700, background: "#F8FAFC" } : undefined}>
-                        <td style={{ border: "1px solid #000000", padding: "4px 3px", textAlign: "center", fontWeight: 600 }}>
-                          {row.isBroughtForward ? "—" : idx + 1}
-                        </td>
-                        <td style={{ border: "1px solid #000000", padding: "4px 3px", textAlign: "center" }}>{fmtDate(row.date)}</td>
-                        <td style={{ border: "1px solid #000000", padding: "4px 3px", textAlign: "center", fontWeight: 700, fontFamily: "monospace" }}>
-                          {row.reference}
-                        </td>
-                        <td style={{ border: "1px solid #000000", padding: "4px 4px", textAlign: "center", fontWeight: 600 }}>
-                          {row.bankName}
-                        </td>
-                        <td style={{ border: "1px solid #000000", padding: "4px 5px", wordBreak: "break-word" }}>
-                          <div style={{ fontWeight: 700 }}>{row.description}</div>
-                          {row.memo && row.memo !== row.description && (
-                            <div style={{ fontSize: 7.5, color: "#000000", marginTop: 1, lineHeight: 1.2 }}>
-                              {row.memo}
-                            </div>
-                          )}
-                        </td>
-                        <td style={{ border: "1px solid #000000", padding: "4px 4px", textAlign: "right", fontWeight: !row.isBroughtForward && row.debit > 0 ? 700 : 400 }}>
-                          {!row.isBroughtForward && row.debit > 0 ? pkr(row.debit) : "—"}
-                        </td>
-                        <td style={{ border: "1px solid #000000", padding: "4px 4px", textAlign: "right", fontWeight: !row.isBroughtForward && row.credit > 0 ? 700 : 400 }}>
-                          {!row.isBroughtForward && row.credit > 0 ? pkr(row.credit) : "—"}
-                        </td>
-                        <td style={{ border: "1px solid #000000", padding: "4px 4px", textAlign: "right", fontWeight: 700 }}>
-                          {pkr(row.runningBalance)}
+                  </thead>
+                  <tbody>
+                    {rows.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} style={{ border: "1px solid #000000", textAlign: "center", padding: 14, color: "#000000" }}>
+                          No cash transactions recorded within this period.
                         </td>
                       </tr>
-                    ))
-                  )}
+                    ) : (
+                      rows.map((row, idx) => {
+                        const isOp = isOpeningRowFlag(row);
+                        return (
+                          <tr key={row.key || idx} style={isOp ? { fontWeight: 700, background: "#F8FAFC" } : undefined}>
+                            <td style={{ border: "1px solid #000000", padding: "4px 3px", textAlign: "center", fontWeight: 600 }}>
+                              {idx + 1}
+                            </td>
+                            <td style={{ border: "1px solid #000000", padding: "4px 3px", textAlign: "center", fontWeight: isOp ? 700 : 500 }}>
+                              {formatShortCashDate(row.date)}
+                            </td>
+                            <td style={{ border: "1px solid #000000", padding: "4px 5px", wordBreak: "break-word" }}>
+                              <div style={{ fontWeight: isOp ? 700 : 600 }}>{row.description}</div>
+                              {row.memo && row.memo !== row.description && (
+                                <div style={{ fontSize: 7.8, color: "#334155", marginTop: 1, lineHeight: 1.2 }}>
+                                  {row.memo}
+                                </div>
+                              )}
+                            </td>
+                            <td style={{ border: "1px solid #000000", padding: "4px 4px", textAlign: "center", fontWeight: 600 }}>
+                              {row.bankName}
+                            </td>
+                            <td style={{ border: "1px solid #000000", padding: "4px 3px", textAlign: "center", fontWeight: 600, fontFamily: "monospace", fontSize: 8.2 }}>
+                              {row.reference}
+                            </td>
+                            <td style={{ border: "1px solid #000000", padding: "4px 5px", textAlign: "right", fontWeight: !isOp && row.credit > 0 ? 700 : 400 }}>
+                              {!isOp && row.credit > 0 ? numFmt(row.credit) : ""}
+                            </td>
+                            <td style={{ border: "1px solid #000000", padding: "4px 5px", textAlign: "right", fontWeight: !isOp && row.debit > 0 ? 700 : 400 }}>
+                              {!isOp && row.debit > 0 ? numFmt(row.debit) : ""}
+                            </td>
+                            <td style={{ border: "1px solid #000000", padding: "4px 5px", textAlign: "right", fontWeight: 700 }}>
+                              {numFmt(row.runningBalance)}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
 
-                  {/* SUMMARY ROWS (Matches Official Invoice Summary Table Rows) */}
-                  <tr>
-                    <td colSpan={5} style={{ border: "1px solid #000000", padding: "5px 6px", textAlign: "right", fontWeight: 700 }}>PERIOD TOTALS</td>
-                    <td style={{ border: "1px solid #000000", padding: "5px 4px", textAlign: "right", fontWeight: 700 }}>{pkr(totalDeposits)}</td>
-                    <td style={{ border: "1px solid #000000", padding: "5px 4px", textAlign: "right", fontWeight: 700 }}>{pkr(totalPayments)}</td>
-                    <td style={{ border: "1px solid #000000", padding: "5px 4px", textAlign: "right", fontWeight: 700 }}>{pkr(closingBalance)}</td>
-                  </tr>
-                  <tr>
-                    <td colSpan={7} style={{ border: "1px solid #000000", padding: "6px 6px", textAlign: "right", fontWeight: 700, fontSize: 10 }}>NET CLOSING ACCOUNT BALANCE</td>
-                    <td style={{ border: "1px solid #000000", padding: "6px 4px", textAlign: "right", fontWeight: 800, fontSize: 10.5 }}>{pkr(closingBalance)}</td>
-                  </tr>
-                  {pdcProjection && pdcProjection.pendingCount > 0 && (
-                    <>
-                      <tr style={{ background: "#FFFBEB" }}>
-                        <td colSpan={7} style={{ border: "1px solid #000000", padding: "5px 6px", textAlign: "right", fontWeight: 700, fontSize: 9 }}>
-                          PENDING PDCs ({pdcProjection.pendingCount} Chq{pdcProjection.pendingCount > 1 ? "s" : ""}) — In-Hand (+): {pkr(pdcProjection.pendingRvTotal)} | Issued (-): {pkr(pdcProjection.pendingPvTotal)}
-                        </td>
-                        <td style={{ border: "1px solid #000000", padding: "5px 4px", textAlign: "right", fontWeight: 700, fontSize: 9.5 }}>
-                          {((pdcProjection.pendingRvTotal || 0) - (pdcProjection.pendingPvTotal || 0)) >= 0 ? "+" : "-"} {pkr(Math.abs((pdcProjection.pendingRvTotal || 0) - (pdcProjection.pendingPvTotal || 0)))}
-                        </td>
-                      </tr>
-                      <tr style={{ background: "#ECFDF5" }}>
-                        <td colSpan={7} style={{ border: "1.5px solid #000000", padding: "6px 6px", textAlign: "right", fontWeight: 800, fontSize: 10 }}>
-                          PROJECTED AVAILABLE BALANCE AFTER PENDING PDC CLEARANCE
-                        </td>
-                        <td style={{ border: "1.5px solid #000000", padding: "6px 4px", textAlign: "right", fontWeight: 900, fontSize: 10.5, color: pdcProjection.projectedBalance < 0 ? "#A81C1C" : "#065F46" }}>
-                          {pkr(pdcProjection.projectedBalance)}
-                        </td>
-                      </tr>
-                    </>
-                  )}
-                </tbody>
-              </table>
+                    {/* TOTALS ROW */}
+                    <tr style={{ background: "#EFF6FF" }}>
+                      <td colSpan={5} style={{ border: "1px solid #000000", padding: "5px 6px", textAlign: "right", fontWeight: 800 }}>TOTAL</td>
+                      <td style={{ border: "1px solid #000000", padding: "5px 5px", textAlign: "right", fontWeight: 800 }}>{numFmt(totalPayments)}</td>
+                      <td style={{ border: "1px solid #000000", padding: "5px 5px", textAlign: "right", fontWeight: 800 }}>{numFmt(totalDeposits)}</td>
+                      <td style={{ border: "1px solid #000000", padding: "5px 5px", textAlign: "right", fontWeight: 800 }}>{numFmt(closingBalance)}</td>
+                    </tr>
+                  </tbody>
+                </table>
 
-              {/* 5. AMOUNT IN WORDS & SPECIAL NOTES (Matches Official Invoice Footer Sections) */}
-              <div style={{ border: "1px solid #000000", padding: "6px 10px", marginBottom: 8, fontSize: 9.5, color: "#000000" }}>
-                <b>Amount in words:</b> <i>{amountInWords(closingBalance)}</i>
+                {/* AMOUNT IN WORDS */}
+                <div style={{ border: "1px solid #000000", padding: "6px 10px", marginBottom: 8, fontSize: 9.5, color: "#000000" }}>
+                  <b>Total Cash in words:</b> <i>{amountInWords(closingBalance)}</i>
+                </div>
               </div>
+            ) : (
+              /* ==================== OFFICIAL BANK / TREASURY STATEMENT FORMAT ==================== */
+              <div>
+                {/* 1. HEADER SECTION */}
+                <div style={{ display: "grid", gridTemplateColumns: "1fr auto 1fr", alignItems: "center", marginBottom: 12, borderBottom: "1px solid #000000", paddingBottom: 8 }}>
+                  <div style={{ display: "flex", alignItems: "center" }}>
+                    <img src="./logo.png" alt="AdPulse Logo" style={{ height: 68, maxHeight: 72, width: "auto", objectFit: "contain" }} onError={(e) => { e.target.style.display = "none"; }} />
+                  </div>
 
-              <div style={{ border: "1px solid #000000", padding: "6px 10px", fontSize: 9, lineHeight: 1.4, color: "#000000" }}>
-                <div style={{ fontWeight: 700, textDecoration: "underline", marginBottom: 2 }}>Special Notes &amp; Reconciliation Terms:</div>
-                <div>1. This is an official system-generated Cash &amp; Bank Sub-Ledger Statement of <b>AdPulse IMC (Private) Ltd</b>.</div>
-                <div>2. Uncleared Post-Dated Cheques (PDCs) are tracked separately in the PDC Register until bank encashment / clearance.</div>
+                  <div style={{ textAlign: "center", padding: "0 10px" }}>
+                    <h2 style={{ fontSize: 14, fontWeight: 700, margin: 0, textTransform: "uppercase", letterSpacing: "0.4px", color: "#000000", textDecoration: "underline" }}>
+                      {accountObj ? "BANK ACCOUNT STATEMENT" : "CASH & BANK ACCOUNT STATEMENT"}
+                    </h2>
+                    <div style={{ fontSize: 8.5, color: "#000000", marginTop: 3, fontWeight: 700 }}>
+                      AdPulse IMC (Private) Ltd | SRB # S9940258-8 | NTN # 9940258-8
+                    </div>
+                  </div>
+
+                  <div style={{ textAlign: "right", fontSize: 9.5, lineHeight: 1.4, color: "#000000" }}>
+                    <div><b>DATE:</b> {fmtDate(new Date().toISOString().slice(0, 10))}</div>
+                    <div><b>STATEMENT NO:</b> {stmtCode}</div>
+                    <div><b>PERIOD:</b> {periodDisplay}</div>
+                  </div>
+                </div>
+
+                {/* 2. ACCOUNT DETAILS STRIP */}
+                <div style={{ border: "1px solid #000000", padding: "6px 10px", marginBottom: 10, display: "grid", gridTemplateColumns: "1.3fr 1.1fr 0.9fr", gap: 8, fontSize: 9.5, color: "#000000", lineHeight: 1.4 }}>
+                  <div>
+                    <div><b>ACCOUNT / VAULT:</b> <span style={{ fontWeight: 700 }}>{accountObj ? accountObj.bankName : accountLabel}</span></div>
+                    <div>
+                      <b>ACCOUNT TITLE:</b>{" "}
+                      {accountObj
+                        ? (accountObj.accountTitle || accountObj.bankName || "—")
+                        : "Multiple Accounts (Consolidated)"}
+                    </div>
+                  </div>
+                  <div>
+                    <div><b>ACCOUNT NO:</b> {accountObj ? (accountObj.accountNumber || "N/A") : "Multiple / Consolidated"}</div>
+                    <div><b>IBAN / BRANCH:</b> {accountObj ? `${accountObj.iban && accountObj.iban !== "N/A" ? accountObj.iban + " | " : ""}${accountObj.branch || "Karachi"}` : "Karachi Head Office & Branches"}</div>
+                  </div>
+                  <div style={{ textAlign: "right" }}>
+                    <div><b>ACCOUNT TYPE:</b> {accountObj ? (accountObj.accountType || "Current Account") : "Treasury Ledger"}</div>
+                    <div><b>CLOSING BALANCE:</b> <span style={{ fontWeight: 800 }}>{pkr(closingBalance)}</span></div>
+                  </div>
+                </div>
+
+                {/* 3. SUMMARY METRIC BOXES */}
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6, marginBottom: 10 }}>
+                  <div style={{ border: "1px solid #000000", padding: "5px 8px", textAlign: "center" }}>
+                    <div style={{ fontSize: 8, fontWeight: 700, textTransform: "uppercase", color: "#000000" }}>OPENING BALANCE (B/F)</div>
+                    <div style={{ fontSize: 10.5, fontWeight: 700, color: "#000000", marginTop: 2 }}>{pkr(openingBalance)}</div>
+                  </div>
+                  <div style={{ border: "1px solid #000000", padding: "5px 8px", textAlign: "center" }}>
+                    <div style={{ fontSize: 8, fontWeight: 700, textTransform: "uppercase", color: "#000000" }}>TOTAL DEPOSITS (IN +)</div>
+                    <div style={{ fontSize: 10.5, fontWeight: 700, color: "#000000", marginTop: 2 }}>{pkr(totalDeposits)}</div>
+                  </div>
+                  <div style={{ border: "1px solid #000000", padding: "5px 8px", textAlign: "center" }}>
+                    <div style={{ fontSize: 8, fontWeight: 700, textTransform: "uppercase", color: "#000000" }}>TOTAL PAYMENTS (OUT -)</div>
+                    <div style={{ fontSize: 10.5, fontWeight: 700, color: "#000000", marginTop: 2 }}>{pkr(totalPayments)}</div>
+                  </div>
+                  <div style={{ border: "1.5px solid #000000", padding: "5px 8px", textAlign: "center", background: "#F8FAFC" }}>
+                    <div style={{ fontSize: 8, fontWeight: 800, textTransform: "uppercase", color: "#000000" }}>CLOSING BALANCE</div>
+                    <div style={{ fontSize: 11, fontWeight: 800, color: "#000000", marginTop: 2 }}>{pkr(closingBalance)}</div>
+                  </div>
+                </div>
+
+                {/* 3B. INDIVIDUAL AVAILABLE BALANCES BREAKDOWN */}
+                {Array.isArray(vaultBreakdown) && vaultBreakdown.length > 0 && (
+                  <div style={{ border: "1px solid #000000", marginBottom: 10, padding: "6px 8px", background: "#F8FAFC" }}>
+                    <div style={{ fontSize: 8.5, fontWeight: 800, textTransform: "uppercase", marginBottom: 5, letterSpacing: "0.3px", color: "#000000" }}>
+                      INDIVIDUAL AVAILABLE BALANCES BREAKDOWN ({vaultBreakdown.length} VAULTS / ACCOUNTS)
+                    </div>
+                    <div style={{ display: "grid", gridTemplateColumns: `repeat(${Math.min(vaultBreakdown.length, 4)}, 1fr)`, gap: 5 }}>
+                      {vaultBreakdown.map((v, i) => (
+                        <div key={v.id || i} style={{ border: "1px solid #000000", background: "#FFFFFF", padding: "4px 6px", textAlign: "center" }}>
+                          <div style={{ fontSize: 7.5, fontWeight: 700, color: "#000000", textTransform: "uppercase", lineHeight: 1.2 }}>{v.bankName}</div>
+                          <div style={{ fontSize: 9.5, fontWeight: 800, color: v.balance < 0 ? "#A81C1C" : "#000000", marginTop: 2 }}>{pkr(v.balance)}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* 4. TRANSACTIONS TABLE */}
+                <table style={{ width: "100%", borderCollapse: "collapse", marginBottom: 10, fontSize: 9, border: "1px solid #000000", tableLayout: "fixed" }}>
+                  <colgroup>
+                    <col style={{ width: "5%" }} />
+                    <col style={{ width: "11%" }} />
+                    <col style={{ width: "13%" }} />
+                    <col style={{ width: "14%" }} />
+                    <col style={{ width: "24%" }} />
+                    <col style={{ width: "11%" }} />
+                    <col style={{ width: "11%" }} />
+                    <col style={{ width: "11%" }} />
+                  </colgroup>
+                  <thead>
+                    <tr>
+                      <th style={{ border: "1px solid #000000", padding: "5px 3px", textAlign: "center" }}>S.NO</th>
+                      <th style={{ border: "1px solid #000000", padding: "5px 3px", textAlign: "center" }}>DATE</th>
+                      <th style={{ border: "1px solid #000000", padding: "5px 3px", textAlign: "center" }}>REF / VCH #</th>
+                      <th style={{ border: "1px solid #000000", padding: "5px 3px", textAlign: "center" }}>ACCOUNT / VAULT</th>
+                      <th style={{ border: "1px solid #000000", padding: "5px 5px", textAlign: "left" }}>PARTICULARS / DESCRIPTION</th>
+                      <th style={{ border: "1px solid #000000", padding: "4px 4px", textAlign: "right", lineHeight: 1.15 }}>DEPOSIT / IN<br />(PKR)</th>
+                      <th style={{ border: "1px solid #000000", padding: "4px 4px", textAlign: "right", lineHeight: 1.15 }}>PAYMENT / OUT<br />(PKR)</th>
+                      <th style={{ border: "1px solid #000000", padding: "4px 4px", textAlign: "right", lineHeight: 1.15 }}>BALANCE<br />(PKR)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} style={{ border: "1px solid #000000", textAlign: "center", padding: 14, color: "#000000" }}>
+                          No cash or bank transactions recorded within this date range.
+                        </td>
+                      </tr>
+                    ) : (
+                      rows.map((row, idx) => {
+                        const isOp = isOpeningRowFlag(row);
+                        return (
+                          <tr key={row.key || idx} style={isOp ? { fontWeight: 700, background: "#F8FAFC" } : undefined}>
+                            <td style={{ border: "1px solid #000000", padding: "4px 3px", textAlign: "center", fontWeight: 600 }}>
+                              {row.isBroughtForward ? "—" : idx + 1}
+                            </td>
+                            <td style={{ border: "1px solid #000000", padding: "4px 3px", textAlign: "center" }}>{fmtDate(row.date)}</td>
+                            <td style={{ border: "1px solid #000000", padding: "4px 3px", textAlign: "center", fontWeight: 700, fontFamily: "monospace" }}>
+                              {row.reference}
+                            </td>
+                            <td style={{ border: "1px solid #000000", padding: "4px 4px", textAlign: "center", fontWeight: 600 }}>
+                              {row.bankName}
+                            </td>
+                            <td style={{ border: "1px solid #000000", padding: "4px 5px", wordBreak: "break-word" }}>
+                              <div style={{ fontWeight: 700 }}>{row.description}</div>
+                              {row.memo && row.memo !== row.description && (
+                                <div style={{ fontSize: 7.5, color: "#000000", marginTop: 1, lineHeight: 1.2 }}>
+                                  {row.memo}
+                                </div>
+                              )}
+                            </td>
+                            <td style={{ border: "1px solid #000000", padding: "4px 4px", textAlign: "right", fontWeight: !isOp && row.debit > 0 ? 700 : 400 }}>
+                              {!isOp && row.debit > 0 ? pkr(row.debit) : "—"}
+                            </td>
+                            <td style={{ border: "1px solid #000000", padding: "4px 4px", textAlign: "right", fontWeight: !isOp && row.credit > 0 ? 700 : 400 }}>
+                              {!isOp && row.credit > 0 ? pkr(row.credit) : "—"}
+                            </td>
+                            <td style={{ border: "1px solid #000000", padding: "4px 4px", textAlign: "right", fontWeight: 700 }}>
+                              {pkr(row.runningBalance)}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+
+                    {/* SUMMARY ROWS */}
+                    <tr>
+                      <td colSpan={5} style={{ border: "1px solid #000000", padding: "5px 6px", textAlign: "right", fontWeight: 700 }}>PERIOD TOTALS</td>
+                      <td style={{ border: "1px solid #000000", padding: "5px 4px", textAlign: "right", fontWeight: 700 }}>{pkr(totalDeposits)}</td>
+                      <td style={{ border: "1px solid #000000", padding: "5px 4px", textAlign: "right", fontWeight: 700 }}>{pkr(totalPayments)}</td>
+                      <td style={{ border: "1px solid #000000", padding: "5px 4px", textAlign: "right", fontWeight: 700 }}>{pkr(closingBalance)}</td>
+                    </tr>
+                    <tr>
+                      <td colSpan={7} style={{ border: "1px solid #000000", padding: "6px 6px", textAlign: "right", fontWeight: 700, fontSize: 10 }}>NET CLOSING ACCOUNT BALANCE</td>
+                      <td style={{ border: "1px solid #000000", padding: "6px 4px", textAlign: "right", fontWeight: 800, fontSize: 10.5 }}>{pkr(closingBalance)}</td>
+                    </tr>
+                    {pdcProjection && pdcProjection.pendingCount > 0 && (
+                      <>
+                        <tr style={{ background: "#FFFBEB" }}>
+                          <td colSpan={7} style={{ border: "1px solid #000000", padding: "5px 6px", textAlign: "right", fontWeight: 700, fontSize: 9 }}>
+                            PENDING PDCs ({pdcProjection.pendingCount} Chq{pdcProjection.pendingCount > 1 ? "s" : ""}) — In-Hand (+): {pkr(pdcProjection.pendingRvTotal)} | Issued (-): {pkr(pdcProjection.pendingPvTotal)}
+                          </td>
+                          <td style={{ border: "1px solid #000000", padding: "5px 4px", textAlign: "right", fontWeight: 700, fontSize: 9.5 }}>
+                            {((pdcProjection.pendingRvTotal || 0) - (pdcProjection.pendingPvTotal || 0)) >= 0 ? "+" : "-"} {pkr(Math.abs((pdcProjection.pendingRvTotal || 0) - (pdcProjection.pendingPvTotal || 0)))}
+                          </td>
+                        </tr>
+                        <tr style={{ background: "#ECFDF5" }}>
+                          <td colSpan={7} style={{ border: "1.5px solid #000000", padding: "6px 6px", textAlign: "right", fontWeight: 800, fontSize: 10 }}>
+                            PROJECTED AVAILABLE BALANCE AFTER PENDING PDC CLEARANCE
+                          </td>
+                          <td style={{ border: "1.5px solid #000000", padding: "6px 4px", textAlign: "right", fontWeight: 900, fontSize: 10.5, color: pdcProjection.projectedBalance < 0 ? "#A81C1C" : "#065F46" }}>
+                            {pkr(pdcProjection.projectedBalance)}
+                          </td>
+                        </tr>
+                      </>
+                    )}
+                  </tbody>
+                </table>
+
+                {/* 5. AMOUNT IN WORDS & SPECIAL NOTES */}
+                <div style={{ border: "1px solid #000000", padding: "6px 10px", marginBottom: 8, fontSize: 9.5, color: "#000000" }}>
+                  <b>Amount in words:</b> <i>{amountInWords(closingBalance)}</i>
+                </div>
+
+                <div style={{ border: "1px solid #000000", padding: "6px 10px", fontSize: 9, lineHeight: 1.4, color: "#000000" }}>
+                  <div style={{ fontWeight: 700, textDecoration: "underline", marginBottom: 2 }}>Special Notes &amp; Reconciliation Terms:</div>
+                  <div>1. This is an official system-generated Cash &amp; Bank Sub-Ledger Statement of <b>AdPulse IMC (Private) Ltd</b>.</div>
+                  <div>2. Uncleared Post-Dated Cheques (PDCs) are tracked separately in the PDC Register until bank encashment / clearance.</div>
+                </div>
               </div>
-            </div>
+            )}
 
-            {/* 6. BOTTOM PINNED: SIGNATURES & FOOTER BANNER */}
+            {/* BOTTOM PINNED: SIGNATURES & FOOTER BANNER */}
             <div className="print-signatures" style={{ marginTop: "auto", paddingTop: 18 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginBottom: 10, fontSize: 9.5, fontWeight: 700, color: "#000000" }}>
                 <div style={{ textAlign: "center", width: 170 }}>

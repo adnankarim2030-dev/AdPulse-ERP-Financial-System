@@ -7900,10 +7900,11 @@ export default function App() {
                         bankName: b.bankName,
                         bankColor: b.color || (isCashAcc ? "#D97706" : "var(--gold)"),
                         description: `Opening Balance — ${b.bankName}`,
-                        memo: "Opening Balance",
+                        memo: `Opening Balance (${pkr(b.baseOpening)})`,
                         debit: b.baseOpening,
                         credit: 0,
-                        runningBalance
+                        runningBalance,
+                        isOpeningRow: true
                       });
                     }
                   }
@@ -8011,11 +8012,19 @@ export default function App() {
                     )
                   : dateFilteredRows;
 
-                const periodDeposits = searchedRows.filter(r => !r.isBroughtForward).reduce((s, r) => s + (r.debit || 0), 0);
-                const periodPayments = searchedRows.filter(r => !r.isBroughtForward).reduce((s, r) => s + (r.credit || 0), 0);
+                const isObRow = (r) => Boolean(r.isOpeningRow || (r.reference || "").startsWith("OB-"));
+                const obRowsInRangeTotal = searchedRows
+                  .filter(r => !r.isBroughtForward && isObRow(r))
+                  .reduce((s, r) => s + (r.debit || 0) - (r.credit || 0), 0);
+                const effectiveOpeningBalance = openingBroughtForward + obRowsInRangeTotal;
+                const periodDeposits = searchedRows.filter(r => !r.isBroughtForward && !isObRow(r)).reduce((s, r) => s + (r.debit || 0), 0);
+                const periodPayments = searchedRows.filter(r => !r.isBroughtForward && !isObRow(r)).reduce((s, r) => s + (r.credit || 0), 0);
                 const periodClosingBalance = searchedRows.length > 0
                   ? searchedRows[searchedRows.length - 1].runningBalance
-                  : openingBroughtForward;
+                  : effectiveOpeningBalance;
+                const isCashSheetMode = cashBankFilter === "cash" || Boolean(
+                  selectedAccountObj && (selectedAccountObj.accountType === "Petty Cash" || selectedAccountObj.id?.startsWith("bank-cash"))
+                );
 
                 // Individual Vault Available Balances Breakdown (for Combined views: All Cash, All Banks, All Accounts)
                 const isCombinedCashBankView = cashBankFilter === "cash" || cashBankFilter === "banks_only" || cashBankFilter === "all";
@@ -8516,10 +8525,10 @@ export default function App() {
                         </div>
 
                         <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap", fontSize: 12 }}>
-                          {cashBankDateFrom && priorRowsCount > 0 && (
+                          {(effectiveOpeningBalance !== 0 || (cashBankDateFrom && priorRowsCount > 0)) && (
                             <div>
                               <span style={{ color: "var(--ink-muted)" }}>Opening (B/F): </span>
-                              <strong className="mono">{pkr(openingBroughtForward)}</strong>
+                              <strong className="mono">{pkr(effectiveOpeningBalance)}</strong>
                             </div>
                           )}
                           <div>
@@ -8539,10 +8548,10 @@ export default function App() {
                           <button
                             type="button"
                             className="btn btn-primary"
-                            style={{ padding: "5px 12px", fontSize: 12, fontWeight: 700, background: "#0284C7", borderColor: "#0284C7", color: "#FFFFFF", display: "inline-flex", alignItems: "center", gap: 5 }}
+                            style={{ padding: "5px 12px", fontSize: 12, fontWeight: 700, background: isCashSheetMode ? "#0F766E" : "#0284C7", borderColor: isCashSheetMode ? "#0F766E" : "#0284C7", color: "#FFFFFF", display: "inline-flex", alignItems: "center", gap: 5 }}
                             onClick={() => setShowCashBankPrintModal(true)}
                           >
-                            <Printer size={13} /> Print / Preview Statement
+                            <Printer size={13} /> {isCashSheetMode ? "Print / Preview Cash Sheet" : "Print / Preview Statement"}
                           </button>
                           <button
                             type="button"
@@ -8561,17 +8570,18 @@ export default function App() {
                                 accountObj: selectedAccountObj,
                                 dateFrom: cashBankDateFrom,
                                 dateTo: cashBankDateTo,
-                                openingBalance: openingBroughtForward,
+                                openingBalance: effectiveOpeningBalance,
                                 totalDeposits: periodDeposits,
                                 totalPayments: periodPayments,
                                 closingBalance: periodClosingBalance,
                                 rows: ledgerRows,
                                 vaultBreakdown,
-                                pdcProjection
+                                pdcProjection,
+                                isCashSheet: isCashSheetMode
                               });
                             }}
                           >
-                            <Download size={13} /> Excel
+                            <Download size={13} /> {isCashSheetMode ? "Cash Sheet Excel" : "Excel"}
                           </button>
                         </div>
                       </div>
@@ -8640,13 +8650,14 @@ export default function App() {
                         accountObj={selectedAccountObj || null}
                         dateFrom={cashBankDateFrom}
                         dateTo={cashBankDateTo}
-                        openingBalance={openingBroughtForward}
+                        openingBalance={effectiveOpeningBalance}
                         totalDeposits={periodDeposits}
                         totalPayments={periodPayments}
                         closingBalance={periodClosingBalance}
                         rows={ledgerRows}
                         vaultBreakdown={vaultBreakdown}
                         pdcProjection={pdcProjection}
+                        isCashSheet={isCashSheetMode}
                         onClose={() => setShowCashBankPrintModal(false)}
                       />
                     )}
@@ -8666,10 +8677,12 @@ export default function App() {
                             </tr>
                           </thead>
                           <tbody key={`tbody-${cashBankFilter}-${cashBankDateFrom}-${cashBankDateTo}-${cashBankSortOrder}`}>
-                            {ledgerRows.map((row, idx) => (
+                            {ledgerRows.map((row, idx) => {
+                              const isOpeningStyle = Boolean(row.isBroughtForward || row.isOpeningRow);
+                              return (
                               <tr
                                 key={`${row.key}-${idx}`}
-                                style={row.isBroughtForward ? { background: "rgba(217, 119, 6, 0.07)", fontWeight: 600 } : undefined}
+                                style={isOpeningStyle ? { background: "rgba(217, 119, 6, 0.07)", fontWeight: 600 } : undefined}
                               >
                                 <td className="mono" style={{ fontSize: 12.5 }}>{fmtDate(row.date)}</td>
                                 <td className="mono" style={{ fontWeight: 600, color: "var(--gold)", fontSize: 12 }}>{row.reference}</td>
@@ -8679,22 +8692,23 @@ export default function App() {
                                   </span>
                                 </td>
                                 <td>
-                                  <div style={{ fontWeight: row.isBroughtForward ? 700 : 500 }}>{row.description}</div>
+                                  <div style={{ fontWeight: isOpeningStyle ? 700 : 500 }}>{row.description}</div>
                                   {row.memo && row.memo !== row.description && (
                                     <div style={{ fontSize: 11, color: "var(--ink-muted)" }}>{row.memo}</div>
                                   )}
                                 </td>
                                 <td className="mono" style={{ textAlign: "right", color: "var(--emerald)", fontWeight: 600 }}>
-                                  {!row.isBroughtForward && row.debit > 0 ? pkr(row.debit) : "—"}
+                                  {!isOpeningStyle && row.debit > 0 ? pkr(row.debit) : "—"}
                                 </td>
                                 <td className="mono" style={{ textAlign: "right", color: "var(--rose)", fontWeight: 600 }}>
-                                  {!row.isBroughtForward && row.credit > 0 ? pkr(row.credit) : "—"}
+                                  {!isOpeningStyle && row.credit > 0 ? pkr(row.credit) : "—"}
                                 </td>
                                 <td className="mono" style={{ textAlign: "right", fontWeight: 700, color: row.runningBalance >= 0 ? "var(--jade)" : "var(--rose)" }}>
                                   {pkr(row.runningBalance)}
                                 </td>
                               </tr>
-                            ))}
+                              );
+                            })}
 
                             {ledgerRows.length === 0 && (
                               <tr>
