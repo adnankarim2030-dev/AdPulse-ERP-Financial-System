@@ -11,7 +11,7 @@ import {
   Lock, KeyRound, ShieldCheck, LogOut, User, Check, Eye, EyeOff,
   Package, Boxes, ArrowUpRight, ArrowDownLeft, Layers, SlidersHorizontal, AlertTriangle,
   Download, Upload, HardDrive, RefreshCw, FileJson, Cloud, CloudOff, Database, Save, Search,
-  Crown, ShieldAlert, LockKeyhole, Sparkles, Award, Truck
+  Crown, ShieldAlert, LockKeyhole, Sparkles, Award, Truck, ArrowLeftRight
 } from "lucide-react";
 import {
   getSupabaseConfig, saveSupabaseConfig, isSupabaseConfigured,
@@ -32,6 +32,7 @@ import StaffAuditTimeline from "./components/StaffAuditTimeline.jsx";
 import GovtInvoiceModal from "./components/GovtInvoiceModal.jsx";
 import GovtInvoicePrintModal from "./components/GovtInvoicePrintModal.jsx";
 import PettyCashOpeningModal from "./components/PettyCashOpeningModal.jsx";
+import CashTransferModal from "./components/CashTransferModal.jsx";
 import CashBankStatementPrintModal, { exportCashBankStatementToExcel } from "./components/CashBankStatementPrintModal.jsx";
 
 /* ---------- HELPERS & FORMATTERS ---------- */
@@ -1003,12 +1004,14 @@ function buildInitialJournal(invoices, expenses, vouchers) {
       const tgtBankId = v.targetBankId || null;
       const srcAcc = (srcBankId?.startsWith("bank-cash") || srcBankId === "bank-cash") ? "cash" : "bank";
       const tgtAcc = (tgtBankId?.startsWith("bank-cash") || tgtBankId === "bank-cash") ? "cash" : "bank";
+      const srcLabel = v.sourceBankName || srcBankId;
+      const tgtLabel = v.targetBankName || tgtBankId;
       entries.push({
         id: uid(), date: v.date, reference: v.voucherNo || ("CTV-" + v.id.toUpperCase()),
-        description: `Contra Transfer - ${v.description || (srcBankId + ' to ' + tgtBankId)}`,
+        description: v.description || `Cash Transfer: ${srcLabel} → ${tgtLabel}`,
         lines: [
-          { account: tgtAcc, bankAccountId: tgtBankId, debit: Number(v.amount) || 0, credit: 0, memo: `Contra Transfer into ${tgtBankId}` },
-          { account: srcAcc, bankAccountId: srcBankId, debit: 0, credit: Number(v.amount) || 0, memo: `Contra Transfer from ${srcBankId}` }
+          { account: srcAcc, bankAccountId: srcBankId, debit: 0, credit: Number(v.amount) || 0, memo: `Transferred Out to ${tgtLabel}` },
+          { account: tgtAcc, bankAccountId: tgtBankId, debit: Number(v.amount) || 0, credit: 0, memo: `Received In from ${srcLabel}` }
         ]
       });
     }
@@ -1335,6 +1338,7 @@ export default function App() {
     return filtered.length > 0 ? filtered : seedBankAccounts();
   });
   const [showPettyCashOpeningModal, setShowPettyCashOpeningModal] = useState(false);
+  const [showCashTransferModal, setShowCashTransferModal] = useState(false);
   const [hoardings, setHoardings] = useState(() => getInitialState("hoardings", seedData.hoardings || []));
   const [inventoryItems, setInventoryItems] = useState(() => getInitialState("inventoryItems", seedData.inventoryItems || []));
   const [inventoryLogs, setInventoryLogs] = useState(() => getInitialState("inventoryLogs", seedData.inventoryLogs || []));
@@ -3049,16 +3053,18 @@ export default function App() {
       journalLines.push({ account: creditAcc, debit: 0, credit: grossAmt, memo: settleAR ? "Client Invoice Settlement" : "Direct Service Revenue" });
 
     } else if (type === "CTV") {
-      // Contra Transfer Voucher (Transfer between Cash ↔ Bank, Bank ↔ Bank)
-      const srcBank = bankAccounts.find(b => b.id === sourceBankId) || bankAccounts.find(b => b.id === "bank-cash") || bankAccounts[0];
-      const tgtBank = bankAccounts.find(b => b.id === targetBankId) || bankAccounts.find(b => b.id !== "bank-cash") || bankAccounts[1];
-      
-      const srcAccType = (srcBank?.id === "bank-cash" || srcBank?.accountType === "Petty Cash") ? "cash" : "bank";
-      const tgtAccType = (tgtBank?.id === "bank-cash" || tgtBank?.accountType === "Petty Cash") ? "cash" : "bank";
+      // Contra / Internal Cash Transfer Voucher (Cash ↔ Cash, Cash ↔ Bank, Bank ↔ Bank)
+      const srcBank = bankAccounts.find(b => b.id === sourceBankId) || bankAccounts.find(b => b.id?.startsWith("bank-cash")) || bankAccounts[0];
+      const tgtBank = bankAccounts.find(b => b.id === targetBankId) || bankAccounts.find(b => b.id !== srcBank?.id) || bankAccounts[1];
+
+      const srcAccType = (srcBank?.id?.startsWith("bank-cash") || srcBank?.accountType === "Petty Cash") ? "cash" : "bank";
+      const tgtAccType = (tgtBank?.id?.startsWith("bank-cash") || tgtBank?.accountType === "Petty Cash") ? "cash" : "bank";
+      const srcName = srcBank?.bankName || "Source Vault";
+      const tgtName = tgtBank?.bankName || "Destination Vault";
 
       journalLines = [
-        { account: tgtAccType, bankAccountId: tgtBank?.id, debit: Number(amount), credit: 0, memo: `Contra Transfer into ${tgtBank?.bankName || 'Target'}` },
-        { account: srcAccType, bankAccountId: srcBank?.id, debit: 0, credit: Number(amount), memo: `Contra Transfer from ${srcBank?.bankName || 'Source'}` },
+        { account: srcAccType, bankAccountId: srcBank?.id, debit: 0, credit: Number(amount), memo: `Transferred Out to ${tgtName}` },
+        { account: tgtAccType, bankAccountId: tgtBank?.id, debit: Number(amount), credit: 0, memo: `Received In from ${srcName}` },
       ];
     } else if (type === "SV") {
       journalLines = [
@@ -3109,6 +3115,8 @@ export default function App() {
       chequeNo: chequeNo || (isPdcVoucher ? instrumentNo : null) || null,
       chequeDate: chequeDate || (isPdcVoucher ? instrumentDate : null) || null,
       targetBankId: targetBankId || bankAccountId || null,
+      sourceBankName: type === "CTV" ? (bankAccounts.find(b => b.id === sourceBankId)?.bankName || "") : null,
+      targetBankName: type === "CTV" ? (bankAccounts.find(b => b.id === targetBankId)?.bankName || "") : null,
       category, subcategory, via, bankAccountId, sourceBankId,
       applyCommission, agencyCommissionRate, agencyCommissionAmount,
       applySst, sstRate, sstAmount,
@@ -3201,9 +3209,11 @@ export default function App() {
     setShowVoucherForm(false);
     setEditingVoucher(null);
     triggerSuccessPopup({
-      title: type === "BV" ? "DONE — Barter Settlement Posted!" : `DONE — ${type} Voucher Saved!`,
+      title: type === "BV" ? "DONE — Barter Settlement Posted!" : type === "CTV" ? "DONE — Cash Transfer Posted!" : `DONE — ${type} Voucher Saved!`,
       message: linkedRvNo
         ? `Barter Deal (${pkr(vRecord.amount)}) + Remaining Receipt ${linkedRvNo} (${pkr(splitPayment.amount)}) for "${party}" have been posted to General Ledger & Client Statement.`
+        : type === "CTV"
+        ? `Dual-entry transfer of ${pkr(vRecord.netAmount)} (${party}) has been posted on ${date} — deducted from source vault and added to destination vault.`
         : `${type} Voucher for "${party || vendor || 'Counterparty'}" (${pkr(vRecord.netAmount)}) has been posted to General Ledger.`,
       code: linkedRvNo ? `${voucherNo} + ${linkedRvNo}` : voucherNo,
       module: "Vouchers"
@@ -3303,15 +3313,17 @@ export default function App() {
       journalLines.push({ account: creditAcc, debit: 0, credit: grossAmt, memo: settleAR ? "Client Invoice Settlement" : "Direct Service Revenue" });
 
     } else if (type === "CTV") {
-      const srcBank = bankAccounts.find(b => b.id === sourceBankId) || bankAccounts.find(b => b.id === "bank-cash") || bankAccounts[0];
-      const tgtBank = bankAccounts.find(b => b.id === targetBankId) || bankAccounts.find(b => b.id !== "bank-cash") || bankAccounts[1];
-      
-      const srcAccType = (srcBank?.id === "bank-cash" || srcBank?.accountType === "Petty Cash") ? "cash" : "bank";
-      const tgtAccType = (tgtBank?.id === "bank-cash" || tgtBank?.accountType === "Petty Cash") ? "cash" : "bank";
+      const srcBank = bankAccounts.find(b => b.id === sourceBankId) || bankAccounts.find(b => b.id?.startsWith("bank-cash")) || bankAccounts[0];
+      const tgtBank = bankAccounts.find(b => b.id === targetBankId) || bankAccounts.find(b => b.id !== srcBank?.id) || bankAccounts[1];
+
+      const srcAccType = (srcBank?.id?.startsWith("bank-cash") || srcBank?.accountType === "Petty Cash") ? "cash" : "bank";
+      const tgtAccType = (tgtBank?.id?.startsWith("bank-cash") || tgtBank?.accountType === "Petty Cash") ? "cash" : "bank";
+      const srcName = srcBank?.bankName || "Source Vault";
+      const tgtName = tgtBank?.bankName || "Destination Vault";
 
       journalLines = [
-        { account: tgtAccType, bankAccountId: tgtBank?.id, debit: Number(amount), credit: 0, memo: `Contra Transfer into ${tgtBank?.bankName || 'Target'}` },
-        { account: srcAccType, bankAccountId: srcBank?.id, debit: 0, credit: Number(amount), memo: `Contra Transfer from ${srcBank?.bankName || 'Source'}` },
+        { account: srcAccType, bankAccountId: srcBank?.id, debit: 0, credit: Number(amount), memo: `Transferred Out to ${tgtName}` },
+        { account: tgtAccType, bankAccountId: tgtBank?.id, debit: Number(amount), credit: 0, memo: `Received In from ${srcName}` },
       ];
     } else if (type === "CV") {
       journalLines = [
@@ -8129,6 +8141,14 @@ export default function App() {
                         <button className="btn" style={{ background: "rgba(217, 119, 6, 0.12)", color: "#D97706", borderColor: "#D97706", fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 6 }} onClick={() => setShowPettyCashOpeningModal(true)}>
                           <Wallet size={14} /> 💵 Set Opening Balance
                         </button>
+                        <button
+                          className="btn"
+                          style={{ background: "#0F766E", color: "#FFFFFF", borderColor: "#0F766E", fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 6 }}
+                          onClick={() => setShowCashTransferModal(true)}
+                          title="Transfer Cash between Vaults (e.g. Gulshan → Park Tower / GFS) with automatic Dual-Entry"
+                        >
+                          <ArrowLeftRight size={14} /> 💸 Transfer Cash
+                        </button>
                         <button className="btn" onClick={() => { setVoucherDefaultType("PV"); setShowVoucherForm(true); }}>
                           Payment Voucher
                         </button>
@@ -8545,6 +8565,15 @@ export default function App() {
                               {pkr(periodClosingBalance)}
                             </strong>
                           </div>
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ padding: "5px 11px", fontSize: 12, fontWeight: 700, background: "rgba(15, 118, 110, 0.12)", borderColor: "#0F766E", color: "#0F766E", display: "inline-flex", alignItems: "center", gap: 5 }}
+                            onClick={() => setShowCashTransferModal(true)}
+                            title="Transfer Cash between Vaults (e.g. Gulshan → Park Tower / GFS)"
+                          >
+                            <ArrowLeftRight size={13} /> Transfer Cash
+                          </button>
                           <button
                             type="button"
                             className="btn btn-primary"
@@ -10974,6 +11003,21 @@ export default function App() {
           onSaveBalances={handleSaveAllOpeningBalances}
           onAddNewVault={createBankAccount}
           onClose={() => setShowPettyCashOpeningModal(false)}
+        />
+      )}
+      {showCashTransferModal && (
+        <CashTransferModal
+          bankAccounts={bankAccounts}
+          journal={journal}
+          vouchers={vouchers}
+          defaultFromId={cashBankFilter !== "all" && cashBankFilter !== "cash" && cashBankFilter !== "banks_only" ? cashBankFilter : ""}
+          defaultVoucherNo={getNextVoucherNo("CTV", vouchers)}
+          defaultDate={TODAY_STR}
+          onSubmit={(transferData) => {
+            createVoucher("CTV", transferData);
+            setShowCashTransferModal(false);
+          }}
+          onClose={() => setShowCashTransferModal(false)}
         />
       )}
 
