@@ -334,6 +334,7 @@ export default function CashBankStatementPrintModal({
   const [pageOrientation, setPageOrientation] = useState("portrait");
   const [pageMargin, setPageMargin] = useState("8mm");
   const [printScale, setPrintScale] = useState("100%");
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
   const printRef = useRef(null);
 
   useEffect(() => {
@@ -370,20 +371,203 @@ export default function CashBankStatementPrintModal({
 
   const handleExportPDF = () => {
     const printEl = printRef.current;
-    if (!printEl) return;
+    if (!printEl || isExportingPdf) return;
     const safeName = (accountLabel || "Cash_Bank_Statement").replace(/[^a-zA-Z0-9]/g, "_");
     const filePrefix = isBossCashSheet ? "AdPulse_Cash_Sheet" : "Cash_Bank_Statement";
+    const filename = `${filePrefix}_${safeName}_${new Date().toISOString().slice(0, 10)}.pdf`;
+
+    const buildPaginatedPdfContainer = () => {
+      const dims = {
+        A4: [210, 297],
+        Letter: [215.9, 279.4],
+        Legal: [215.9, 355.6],
+      };
+      const [rawW, rawH] = dims[pageSize] || dims.A4;
+      const pdfPageW = pageOrientation === "landscape" ? rawH : rawW;
+      const pdfPageH = pageOrientation === "landscape" ? rawW : rawH;
+      const pdfMarginMm = 6;
+      const usableW = pdfPageW - pdfMarginMm * 2;
+      const usableH = pdfPageH - pdfMarginMm * 2;
+      const renderWidthPx = Math.max(760, printEl.offsetWidth || 820);
+      const maxPageHeightPx = Math.floor((usableH / usableW) * renderWidthPx) - 34;
+      const pagePadTopBottomPx = 28; // 14px top + 14px bottom
+      const contHeaderHeightPx = 24;
+
+      const getOuterHeight = (el) => {
+        if (!el) return 0;
+        const st = window.getComputedStyle(el);
+        const mt = parseFloat(st.marginTop) || 0;
+        const mb = parseFloat(st.marginBottom) || 0;
+        return Math.ceil(el.getBoundingClientRect().height + mt + mb);
+      };
+
+      const mainSection = printEl.firstElementChild;
+      const ledgerTable = mainSection?.querySelector('table[data-main-ledger-table="true"]');
+      const signaturesEl = printEl.querySelector(".print-signatures");
+
+      if (!mainSection || !ledgerTable) return null;
+
+      const children = Array.from(mainSection.children);
+      const tableIdx = children.indexOf(ledgerTable);
+      const beforeTableNodes = tableIdx >= 0 ? children.slice(0, tableIdx) : [];
+      const afterTableNodes = tableIdx >= 0 ? children.slice(tableIdx + 1) : [];
+
+      const theadEl = ledgerTable.querySelector("thead");
+      const colgroupEl = ledgerTable.querySelector("colgroup");
+      const tbodyRows = Array.from(ledgerTable.querySelectorAll("tbody > tr"));
+
+      const headerHeightPx = beforeTableNodes.reduce((sum, el) => sum + getOuterHeight(el), 0);
+      const theadHeightPx = theadEl ? Math.ceil(theadEl.getBoundingClientRect().height) : 28;
+      const afterNodesHeightPx = afterTableNodes.reduce((sum, el) => sum + getOuterHeight(el), 0);
+      const sigHeightPx = signaturesEl ? getOuterHeight(signaturesEl) + 12 : 0;
+      const totalFooterHeightPx = afterNodesHeightPx + sigHeightPx;
+
+      // Split table rows cleanly into pages so NO row is ever sliced across pages
+      const rowPages = [];
+      let currentRows = [];
+      let usedHeight = pagePadTopBottomPx + headerHeightPx + theadHeightPx + 12;
+
+      tbodyRows.forEach((tr) => {
+        const rowH = Math.ceil(tr.getBoundingClientRect().height) || 24;
+        if (currentRows.length > 0 && usedHeight + rowH > maxPageHeightPx) {
+          rowPages.push({ rows: currentRows, usedHeight });
+          currentRows = [tr];
+          usedHeight = pagePadTopBottomPx + contHeaderHeightPx + theadHeightPx + 14 + rowH;
+        } else {
+          currentRows.push(tr);
+          usedHeight += rowH;
+        }
+      });
+
+      if (currentRows.length > 0 || rowPages.length === 0) {
+        rowPages.push({ rows: currentRows, usedHeight });
+      }
+
+      const lastPage = rowPages[rowPages.length - 1];
+      const footerFitsOnLastPage = (lastPage.usedHeight + totalFooterHeightPx) <= maxPageHeightPx;
+      const totalPages = footerFitsOnLastPage ? rowPages.length : rowPages.length + 1;
+
+      const host = document.createElement("div");
+      host.className = "statement-print-portal";
+      host.style.position = "fixed";
+      host.style.left = "-100000px";
+      host.style.top = "0";
+      host.style.width = `${renderWidthPx}px`;
+      host.style.background = "#ffffff";
+      host.style.zIndex = "-1";
+      host.style.pointerEvents = "none";
+
+      // Copy modal scoped CSS so blue Cash Sheet header & exact borders match 1:1
+      const styleEl = document.createElement("style");
+      styleEl.textContent = `
+        .pdf-paginated-root { width: ${renderWidthPx}px; background: #ffffff; color: #000000; font-family: 'Calibri', 'Inter', sans-serif; box-sizing: border-box; }
+        .pdf-paginated-root .pdf-page-chunk { width: ${renderWidthPx}px; padding: 14px 18px; background: #ffffff; color: #000000; box-sizing: border-box; }
+        .pdf-paginated-root table { width: 100% !important; max-width: 100% !important; table-layout: fixed !important; border-collapse: collapse !important; border: 1px solid #000000 !important; }
+        .pdf-paginated-root th { font-size: 9px !important; padding: 5px 4px !important; text-align: center !important; vertical-align: middle !important; font-weight: 700 !important; background: #FFFFFF !important; color: #000000 !important; border: 1px solid #000000 !important; text-transform: uppercase !important; }
+        .pdf-paginated-root table.cash-sheet-ledger-table th { background: #8DB4E2 !important; color: #FFFFFF !important; text-transform: none !important; font-size: 9.5px !important; padding: 6px 4px !important; }
+        .pdf-paginated-root table.cash-sheet-summary-table td { font-size: 10px !important; padding: 4px 8px !important; }
+        .pdf-paginated-root td { font-size: 9px !important; padding: 4px 5px !important; vertical-align: middle !important; border: 1px solid #000000 !important; color: #000000 !important; word-break: break-word !important; }
+      `;
+      host.appendChild(styleEl);
+
+      const root = document.createElement("div");
+      root.className = "pdf-paginated-root";
+
+      rowPages.forEach((pageObj, pIdx) => {
+        const chunk = document.createElement("div");
+        chunk.className = "pdf-page-chunk";
+        const isFinalChunk = (pIdx === rowPages.length - 1) && footerFitsOnLastPage;
+        if (!isFinalChunk) {
+          chunk.style.pageBreakAfter = "always";
+          chunk.style.breakAfter = "page";
+        }
+
+        if (pIdx === 0) {
+          beforeTableNodes.forEach((node) => chunk.appendChild(node.cloneNode(true)));
+        } else {
+          // Subtle continuation header bar on Page 2+
+          const contHeader = document.createElement("div");
+          contHeader.style.cssText = "display:flex; justify-content:space-between; align-items:center; font-size:9.5px; font-weight:700; color:#334155; margin-bottom:6px; padding-bottom:3px; border-bottom:1px solid #CBD5E1;";
+          contHeader.innerHTML = `<span>Adpulse IMC (Pvt.) Ltd — ${isBossCashSheet ? "CASH SHEET" : (accountObj ? accountObj.bankName : accountLabel)}</span><span>Page ${pIdx + 1} of ${totalPages}</span>`;
+          chunk.appendChild(contHeader);
+        }
+
+        const pageTable = document.createElement("table");
+        pageTable.className = ledgerTable.className;
+        pageTable.setAttribute("style", ledgerTable.getAttribute("style") || "");
+        if (colgroupEl) pageTable.appendChild(colgroupEl.cloneNode(true));
+        if (theadEl) pageTable.appendChild(theadEl.cloneNode(true));
+        const pageTbody = document.createElement("tbody");
+        pageObj.rows.forEach((tr) => pageTbody.appendChild(tr.cloneNode(true)));
+        pageTable.appendChild(pageTbody);
+        chunk.appendChild(pageTable);
+
+        if (isFinalChunk) {
+          afterTableNodes.forEach((node) => chunk.appendChild(node.cloneNode(true)));
+          if (signaturesEl) {
+            const sigClone = signaturesEl.cloneNode(true);
+            sigClone.style.marginTop = "16px";
+            chunk.appendChild(sigClone);
+          }
+        }
+
+        root.appendChild(chunk);
+      });
+
+      if (!footerFitsOnLastPage) {
+        const footerChunk = document.createElement("div");
+        footerChunk.className = "pdf-page-chunk";
+        const contHeader = document.createElement("div");
+        contHeader.style.cssText = "display:flex; justify-content:space-between; align-items:center; font-size:9.5px; font-weight:700; color:#334155; margin-bottom:10px; padding-bottom:3px; border-bottom:1px solid #CBD5E1;";
+        contHeader.innerHTML = `<span>Adpulse IMC (Pvt.) Ltd — ${isBossCashSheet ? "CASH SHEET" : (accountObj ? accountObj.bankName : accountLabel)}</span><span>Page ${totalPages} of ${totalPages}</span>`;
+        footerChunk.appendChild(contHeader);
+        afterTableNodes.forEach((node) => footerChunk.appendChild(node.cloneNode(true)));
+        if (signaturesEl) {
+          const sigClone = signaturesEl.cloneNode(true);
+          sigClone.style.marginTop = "20px";
+          footerChunk.appendChild(sigClone);
+        }
+        root.appendChild(footerChunk);
+      }
+
+      host.appendChild(root);
+      document.body.appendChild(host);
+      return { host, root, renderWidthPx };
+    };
 
     const triggerPdf = () => {
       if (window.html2pdf) {
+        setIsExportingPdf(true);
+        const built = buildPaginatedPdfContainer();
+        const targetEl = built ? built.root : printEl;
         const opt = {
           margin: 6,
-          filename: `${filePrefix}_${safeName}_${new Date().toISOString().slice(0, 10)}.pdf`,
+          filename,
           image: { type: "jpeg", quality: 0.98 },
-          html2canvas: { scale: 2, useCORS: true },
-          jsPDF: { unit: "mm", format: (pageSize || "A4").toLowerCase(), orientation: pageOrientation || "portrait" }
+          html2canvas: {
+            scale: 2,
+            useCORS: true,
+            ...(built ? { windowWidth: built.renderWidthPx } : {})
+          },
+          jsPDF: { unit: "mm", format: (pageSize || "A4").toLowerCase(), orientation: pageOrientation || "portrait" },
+          pagebreak: { mode: ["css"] }
         };
-        window.html2pdf().set(opt).from(printEl).save();
+        const cleanup = () => {
+          if (built?.host && built.host.parentNode) {
+            built.host.parentNode.removeChild(built.host);
+          }
+          setIsExportingPdf(false);
+        };
+        try {
+          const worker = window.html2pdf().set(opt).from(targetEl).save();
+          if (worker && typeof worker.then === "function") {
+            worker.then(cleanup).catch(cleanup);
+          } else {
+            setTimeout(cleanup, 1500);
+          }
+        } catch {
+          cleanup();
+        }
       } else {
         window.print();
       }
@@ -527,25 +711,33 @@ export default function CashBankStatementPrintModal({
             box-shadow: none !important;
             border-radius: 0 !important;
             background: #ffffff !important;
-            transform: scale(${printScaleFactor});
-            transform-origin: top left;
-            width: ${100 / printScaleFactor}% !important;
-            max-width: ${100 / printScaleFactor}% !important;
-            min-height: ${printAreaScaledHeightMm - 4}mm !important;
-            display: flex !important;
-            flex-direction: column !important;
-            justify-content: space-between !important;
+            ${printScaleFactor !== 1 ? `zoom: ${printScaleFactor};` : ""}
+            transform: none !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            min-height: auto !important;
+            height: auto !important;
+            display: block !important;
             box-sizing: border-box !important;
             margin: 0 !important;
             overflow: visible !important;
           }
+          .statement-print-portal .print-area table {
+            page-break-inside: auto !important;
+            break-inside: auto !important;
+          }
           .statement-print-portal .print-area thead {
             display: table-header-group !important;
+          }
+          .statement-print-portal .print-area tbody {
+            display: table-row-group !important;
           }
           .statement-print-portal .print-area tfoot {
             display: table-footer-group !important;
           }
-          .statement-print-portal .print-area tr {
+          .statement-print-portal .print-area tr,
+          .statement-print-portal .print-area td,
+          .statement-print-portal .print-area th {
             page-break-inside: avoid !important;
             break-inside: avoid !important;
           }
@@ -553,6 +745,7 @@ export default function CashBankStatementPrintModal({
           .statement-print-portal .invoice-footer-banner {
             page-break-inside: avoid !important;
             break-inside: avoid !important;
+            margin-top: 18px !important;
           }
           .statement-print-portal .invoice-footer-banner {
             background: #A81C1C !important;
@@ -624,8 +817,8 @@ export default function CashBankStatementPrintModal({
               </select>
             </div>
 
-            <button className="btn btn-primary" style={{ padding: "6px 12px", fontSize: 12, fontWeight: 700, background: "#0284C7", borderColor: "#0284C7", color: "#FFFFFF" }} onClick={handleExportPDF}>
-              <Download size={13} /> PDF
+            <button className="btn btn-primary" disabled={isExportingPdf} style={{ padding: "6px 12px", fontSize: 12, fontWeight: 700, background: "#0284C7", borderColor: "#0284C7", color: "#FFFFFF", opacity: isExportingPdf ? 0.7 : 1 }} onClick={handleExportPDF}>
+              <Download size={13} /> {isExportingPdf ? "Generating..." : "PDF"}
             </button>
             <button className="btn" style={{ background: "#059669", color: "#FFFFFF", border: "none", padding: "6px 12px", fontSize: 12, fontWeight: 700 }} onClick={handleExportExcel}>
               <Download size={13} /> Excel
@@ -697,7 +890,7 @@ export default function CashBankStatementPrintModal({
                 </div>
 
                 {/* 2. CASH SHEET LEDGER TABLE (Clean Blue Header Matching Management Excel) */}
-                <table className="cash-sheet-ledger-table" style={{ width: "100%", borderCollapse: "collapse", marginBottom: 10, fontSize: 9.2, border: "1px solid #000000", tableLayout: "fixed" }}>
+                <table data-main-ledger-table="true" className="cash-sheet-ledger-table" style={{ width: "100%", borderCollapse: "collapse", marginBottom: 10, fontSize: 9.2, border: "1px solid #000000", tableLayout: "fixed" }}>
                   <colgroup>
                     <col style={{ width: "6%" }} />
                     <col style={{ width: "10%" }} />
@@ -865,7 +1058,7 @@ export default function CashBankStatementPrintModal({
                 )}
 
                 {/* 4. TRANSACTIONS TABLE */}
-                <table style={{ width: "100%", borderCollapse: "collapse", marginBottom: 10, fontSize: 9, border: "1px solid #000000", tableLayout: "fixed" }}>
+                <table data-main-ledger-table="true" className="bank-statement-ledger-table" style={{ width: "100%", borderCollapse: "collapse", marginBottom: 10, fontSize: 9, border: "1px solid #000000", tableLayout: "fixed" }}>
                   <colgroup>
                     <col style={{ width: "5%" }} />
                     <col style={{ width: "11%" }} />
