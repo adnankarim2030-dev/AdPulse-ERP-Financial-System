@@ -1,5 +1,6 @@
-import React, { useState } from "react";
+import React, { useState, useRef } from "react";
 import { Printer, X, FileText, Download, Check } from "lucide-react";
+import { exportElementToPDF } from "../utils/pdfExport.js";
 
 function fmtNum(n) {
   if (n === null || n === undefined || isNaN(n)) return "0.00";
@@ -73,6 +74,7 @@ function amountInWordsPk(num) {
 
 export default function GovtInvoicePrintModal({ invoice, onClose }) {
   const [activeView, setActiveView] = useState("agency-invoice"); // "agency-invoice" | "govt-sheet"
+  const printRef = useRef(null);
 
   if (!invoice) return null;
 
@@ -181,22 +183,17 @@ export default function GovtInvoicePrintModal({ invoice, onClose }) {
   };
 
   const handleExportPDF = () => {
-    const printEl = document.querySelector(".print-area");
+    const printEl = printRef.current || document.querySelector(".print-area");
     if (!printEl) return;
-    const refNo = invoice.invoiceNo || "Govt_Invoice";
-
-    if (window.html2pdf) {
-      const opt = {
-        margin: 8,
-        filename: `${refNo}_${activeView}.pdf`,
-        image: { type: 'jpeg', quality: 0.98 },
-        html2canvas: { scale: 2, useCORS: true },
-        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
-      };
-      window.html2pdf().set(opt).from(printEl).save();
-    } else {
-      window.print();
-    }
+    const refNo = (invoice.invoiceNo || "Govt_Invoice").replace(/[^a-zA-Z0-9_-]/g, "_");
+    exportElementToPDF({
+      element: printEl,
+      filename: `${refNo}_${activeView}.pdf`,
+      pageSize: "A4",
+      pageOrientation: "portrait",
+      marginMm: 6,
+      continuationTitle: `AdPulse IMC (Private) Ltd — ${docTitle} (${invoice.invoiceNo || ""})`,
+    });
   };
 
   const handleExportExcel = () => {
@@ -333,17 +330,23 @@ export default function GovtInvoicePrintModal({ invoice, onClose }) {
             padding: 0 !important;
             width: 100% !important;
             max-width: 100% !important;
-            min-height: 278mm !important;
-            max-height: 282mm !important;
-            height: 280mm !important;
-            display: flex !important;
-            flex-direction: column !important;
-            justify-content: space-between !important;
-            page-break-after: avoid !important;
-            page-break-inside: avoid !important;
+            min-height: auto !important;
+            height: auto !important;
+            display: block !important;
             margin: 0 !important;
             box-sizing: border-box !important;
             overflow: visible !important;
+          }
+          .print-area table {
+            page-break-inside: auto !important;
+            break-inside: auto !important;
+          }
+          .print-area thead {
+            display: table-header-group !important;
+          }
+          .print-area tr, .print-area td, .print-area th {
+            page-break-inside: avoid !important;
+            break-inside: avoid !important;
           }
           .invoice-footer-banner {
             background: #A81C1C !important;
@@ -434,6 +437,7 @@ export default function GovtInvoicePrintModal({ invoice, onClose }) {
         {/* ========================================================================= */}
         {activeView === "agency-invoice" && (
           <div
+            ref={printRef}
             className="print-area"
             style={{
               background: "#ffffff",
@@ -736,6 +740,7 @@ export default function GovtInvoicePrintModal({ invoice, onClose }) {
         {/* ========================================================================= */}
         {activeView === "govt-sheet" && (
           <div
+            ref={printRef}
             className="print-area"
             style={{
               background: "#ffffff",

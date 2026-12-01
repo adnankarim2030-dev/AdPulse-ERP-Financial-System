@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Printer, Download, Filter, FileText, X, Building2, CheckCircle2, AlertCircle } from "lucide-react";
+import { exportElementToPDF } from "../utils/pdfExport.js";
 
 function amountInWords(num) {
   const n = Math.round(Math.abs(Number(num) || 0));
@@ -279,31 +280,14 @@ export function VendorStatementPrintModal({ vendor, dateFrom, dateTo, statementD
     const printEl = printRef.current;
     if (!printEl) return;
     const vName = (vendor.companyName || vendor.name).replace(/[^a-zA-Z0-9]/g, "_");
-
-    const triggerPdf = () => {
-      if (window.html2pdf) {
-        const opt = {
-          margin: 8,
-          filename: `Vendor_Statement_${vName}_${dateFrom}_to_${dateTo}.pdf`,
-          image: { type: 'jpeg', quality: 0.98 },
-          html2canvas: { scale: 2, useCORS: true },
-          jsPDF: { unit: 'mm', format: (pageSize || "A4").toLowerCase(), orientation: pageOrientation || "portrait" }
-        };
-        window.html2pdf().set(opt).from(printEl).save();
-      } else {
-        window.print();
-      }
-    };
-
-    if (window.html2pdf) {
-      triggerPdf();
-    } else {
-      const script = document.createElement("script");
-      script.src = "https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js";
-      script.onload = triggerPdf;
-      script.onerror = () => window.print();
-      document.head.appendChild(script);
-    }
+    exportElementToPDF({
+      element: printEl,
+      filename: `Vendor_Statement_${vName}_${dateFrom}_to_${dateTo}.pdf`,
+      pageSize,
+      pageOrientation,
+      marginMm: 6,
+      continuationTitle: `AdPulse IMC (Private) Ltd — Vendor Statement (${vendor.companyName || vendor.name})`,
+    });
   };
 
   const handleExportExcel = () => {
@@ -484,17 +468,20 @@ export function VendorStatementPrintModal({ vendor, dateFrom, dateTo, statementD
             box-shadow: none !important;
             border-radius: 0 !important;
             background: #ffffff !important;
-            transform: scale(${printScaleFactor});
-            transform-origin: top left;
-            width: ${100 / printScaleFactor}% !important;
-            max-width: ${100 / printScaleFactor}% !important;
-            min-height: ${printAreaScaledHeightMm - 3}mm !important;
-            display: flex !important;
-            flex-direction: column !important;
-            justify-content: space-between !important;
+            ${printScaleFactor !== 1 ? `zoom: ${printScaleFactor};` : ""}
+            transform: none !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            min-height: auto !important;
+            height: auto !important;
+            display: block !important;
             box-sizing: border-box !important;
             margin: 0 !important;
             overflow: visible !important;
+          }
+          .statement-print-portal .print-area table {
+            page-break-inside: auto !important;
+            break-inside: auto !important;
           }
           .statement-print-portal .print-area table,
           .statement-print-portal .print-area th,
@@ -506,7 +493,12 @@ export function VendorStatementPrintModal({ vendor, dateFrom, dateTo, statementD
           .statement-print-portal .print-area thead {
             display: table-header-group !important;
           }
-          .statement-print-portal .print-area tr {
+          .statement-print-portal .print-area tbody {
+            display: table-row-group !important;
+          }
+          .statement-print-portal .print-area tr,
+          .statement-print-portal .print-area td,
+          .statement-print-portal .print-area th {
             page-break-inside: avoid !important;
             break-inside: avoid !important;
           }
@@ -694,7 +686,7 @@ export function VendorStatementPrintModal({ vendor, dateFrom, dateTo, statementD
 
             {/* TRANSACTIONS TABLE (EXACT INVOICE TABLE BORDERS & TOTALS HIERARCHY) */}
             {statementData.hasBarterActivity ? (
-              <table style={{ width: "100%", borderCollapse: "collapse", marginBottom: 12, border: "1px solid #000000", fontSize: 9.5, boxSizing: "border-box", tableLayout: "fixed" }}>
+              <table data-main-ledger-table="true" style={{ width: "100%", borderCollapse: "collapse", marginBottom: 12, border: "1px solid #000000", fontSize: 9.5, boxSizing: "border-box", tableLayout: "fixed" }}>
                 <colgroup>
                   <col style={{ width: "4%" }} />
                   <col style={{ width: "9%" }} />
@@ -787,7 +779,7 @@ export function VendorStatementPrintModal({ vendor, dateFrom, dateTo, statementD
                 </tbody>
               </table>
             ) : (
-            <table style={{ width: "100%", borderCollapse: "collapse", marginBottom: 12, border: "1px solid #000000", fontSize: 11, boxSizing: "border-box", tableLayout: "fixed" }}>
+            <table data-main-ledger-table="true" style={{ width: "100%", borderCollapse: "collapse", marginBottom: 12, border: "1px solid #000000", fontSize: 11, boxSizing: "border-box", tableLayout: "fixed" }}>
               <colgroup>
                 <col style={{ width: "5%" }} />
                 <col style={{ width: "12%" }} />

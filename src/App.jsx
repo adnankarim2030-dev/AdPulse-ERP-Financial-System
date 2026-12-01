@@ -34,6 +34,7 @@ import GovtInvoicePrintModal from "./components/GovtInvoicePrintModal.jsx";
 import PettyCashOpeningModal from "./components/PettyCashOpeningModal.jsx";
 import CashTransferModal from "./components/CashTransferModal.jsx";
 import CashBankStatementPrintModal, { exportCashBankStatementToExcel } from "./components/CashBankStatementPrintModal.jsx";
+import { exportElementToPDF } from "./utils/pdfExport.js";
 
 /* ---------- HELPERS & FORMATTERS ---------- */
 
@@ -18985,6 +18986,7 @@ function PayrollConfirmModal({ activeEmployees = [], monthlyAttendance = {}, onC
 
 function PrintPreviewModal({ doc: incomingDoc, onClose }) {
   const doc = incomingDoc?.data ? { ...incomingDoc.data, ...incomingDoc } : (incomingDoc || {});
+  const printRef = useRef(null);
 
   const [pageSize, setPageSize] = useState("A4");
   const [pageOrientation, setPageOrientation] = useState("portrait");
@@ -19458,7 +19460,7 @@ function PrintPreviewModal({ doc: incomingDoc, onClose }) {
   };
 
   const handleExportImage = () => {
-    const printEl = document.querySelector(".print-area");
+    const printEl = printRef.current || document.querySelector(".print-area");
     if (!printEl) return;
     const refNo = cleanInvoiceNo(doc.voucherNo || doc.invoiceNo || doc.id);
 
@@ -19468,6 +19470,8 @@ function PrintPreviewModal({ doc: incomingDoc, onClose }) {
           scale: 2,
           useCORS: true,
           allowTaint: true,
+          scrollX: 0,
+          scrollY: 0,
           backgroundColor: "#ffffff",
           logging: false
         }).then(canvas => {
@@ -19499,34 +19503,18 @@ function PrintPreviewModal({ doc: incomingDoc, onClose }) {
   };
 
   const handleExportPDF = () => {
-    const printEl = document.querySelector(".print-area");
+    const printEl = printRef.current || document.querySelector(".print-area");
     if (!printEl) return;
     const refNo = cleanInvoiceNo(doc.voucherNo || doc.invoiceNo || doc.id);
-
-    const triggerPdf = () => {
-      if (window.html2pdf) {
-        const opt = {
-          margin: 8,
-          filename: `Invoice_${refNo}.pdf`,
-          image: { type: 'jpeg', quality: 0.98 },
-          html2canvas: { scale: 2, useCORS: true },
-          jsPDF: { unit: 'mm', format: (pageSize || "A4").toLowerCase(), orientation: pageOrientation || "portrait" }
-        };
-        window.html2pdf().set(opt).from(printEl).save();
-      } else {
-        window.print();
-      }
-    };
-
-    if (window.html2pdf) {
-      triggerPdf();
-    } else {
-      const script = document.createElement("script");
-      script.src = "https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js";
-      script.onload = triggerPdf;
-      script.onerror = () => window.print();
-      document.head.appendChild(script);
-    }
+    const safePrefix = (docTitle || "Document").replace(/[^a-zA-Z0-9]+/g, "_");
+    exportElementToPDF({
+      element: printEl,
+      filename: `${safePrefix}_${refNo}.pdf`,
+      pageSize,
+      pageOrientation,
+      marginMm: 6,
+      continuationTitle: `AdPulse IMC (Private) Ltd — ${docTitle} (${refNo})`,
+    });
   };
 
   const printAreaHeightMm = pageContentHeightMm(pageSize, pageOrientation, pageMargin);
@@ -19633,21 +19621,27 @@ function PrintPreviewModal({ doc: incomingDoc, onClose }) {
             border: none !important;
             box-shadow: none !important;
             border-radius: 0 !important;
-            transform: scale(${printScaleFactor});
-            transform-origin: top left;
-            width: ${100 / printScaleFactor}% !important;
-            max-width: ${100 / printScaleFactor}% !important;
-            min-height: ${printAreaScaledHeightMm - 3}mm !important;
-            max-height: ${printAreaScaledHeightMm + 5}mm !important;
-            height: ${printAreaScaledHeightMm}mm !important;
-            display: flex !important;
-            flex-direction: column !important;
-            justify-content: space-between !important;
+            ${printScaleFactor !== 1 ? `zoom: ${printScaleFactor};` : ""}
+            transform: none !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            min-height: auto !important;
+            height: auto !important;
+            display: block !important;
             box-sizing: border-box !important;
-            page-break-after: avoid !important;
-            page-break-inside: avoid !important;
             margin: 0 !important;
             overflow: visible !important;
+          }
+          .print-area table {
+            page-break-inside: auto !important;
+            break-inside: auto !important;
+          }
+          .print-area thead {
+            display: table-header-group !important;
+          }
+          .print-area tr, .print-area td, .print-area th {
+            page-break-inside: avoid !important;
+            break-inside: avoid !important;
           }
           .print-area table, .print-area th, .print-area td {
             border-color: #000000 !important;
@@ -19788,7 +19782,7 @@ function PrintPreviewModal({ doc: incomingDoc, onClose }) {
         </div>
 
         {/* PRINT AREA MATCHING PDF TEMPLATES */}
-        <div className="print-area" style={{ background: "#ffffff", color: "#000000", padding: "18px 24px 14px 24px", fontFamily: "'Calibri', 'Inter', sans-serif", border: "none", boxShadow: "0 2px 16px rgba(0,0,0,0.06)", borderRadius: 8, position: "relative", boxSizing: "border-box", width: "100%", minHeight: "920px", display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
+        <div ref={printRef} className="print-area" style={{ background: "#ffffff", color: "#000000", padding: "18px 24px 14px 24px", fontFamily: "'Calibri', 'Inter', sans-serif", border: "none", boxShadow: "0 2px 16px rgba(0,0,0,0.06)", borderRadius: 8, position: "relative", boxSizing: "border-box", width: "100%", minHeight: "920px", display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
           
           {/* TOP CONTENT: HEADER, CLIENT INFO, TABLE, AMOUNT IN WORDS & SPECIAL NOTES */}
           <div>
@@ -20612,31 +20606,14 @@ function ClientStatementPrintModal({ clientName, invoices, projects, onClose }) 
     const printEl = printRef.current;
     if (!printEl) return;
     const cName = (clientName || "Client").replace(/[^a-zA-Z0-9]/g, "_");
-
-    const triggerPdf = () => {
-      if (window.html2pdf) {
-        const opt = {
-          margin: 8,
-          filename: `Client_Statement_${cName}.pdf`,
-          image: { type: 'jpeg', quality: 0.98 },
-          html2canvas: { scale: 2, useCORS: true },
-          jsPDF: { unit: 'mm', format: (pageSize || "A4").toLowerCase(), orientation: "portrait" }
-        };
-        window.html2pdf().set(opt).from(printEl).save();
-      } else {
-        window.print();
-      }
-    };
-
-    if (window.html2pdf) {
-      triggerPdf();
-    } else {
-      const script = document.createElement("script");
-      script.src = "https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js";
-      script.onload = triggerPdf;
-      script.onerror = () => window.print();
-      document.head.appendChild(script);
-    }
+    exportElementToPDF({
+      element: printEl,
+      filename: `Client_Statement_${cName}.pdf`,
+      pageSize,
+      pageOrientation: "portrait",
+      marginMm: 6,
+      continuationTitle: `AdPulse IMC (Private) Ltd — Client Statement (${clientName || "Client"})`,
+    });
   };
 
   return (
@@ -20646,9 +20623,12 @@ function ClientStatementPrintModal({ clientName, invoices, projects, onClose }) 
         @media print {
           .no-print-header, .sidebar, .topbar, .btn, .mobile-toggle, .content, .main, .erp-root > .main, .erp-root > .sidebar, .erp-root > .topbar { display: none !important; }
           .modal-backdrop { background: none !important; padding: 0 !important; position: static !important; display: block !important; width: 100% !important; max-width: 100% !important; margin: 0 !important; }
-          .modal { box-shadow: none !important; border: none !important; width: 100% !important; max-width: 100% !important; margin: 0 !important; padding: 0 !important; }
-          .print-area { padding: 0 !important; border: none !important; min-height: 880px !important; display: flex !important; flex-direction: column !important; justify-content: space-between !important; }
-          .invoice-footer-banner { background: #A81C1C !important; background-image: linear-gradient(90deg, #A81C1C 0%, #1D3B4E 100%) !important; color: #ffffff !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; display: flex !important; margin-top: auto !important; }
+          .modal { box-shadow: none !important; border: none !important; width: 100% !important; max-width: 100% !important; margin: 0 !important; padding: 0 !important; max-height: none !important; overflow: visible !important; }
+          .print-area { padding: 0 !important; border: none !important; min-height: auto !important; height: auto !important; display: block !important; }
+          .print-area table { page-break-inside: auto !important; break-inside: auto !important; }
+          .print-area thead { display: table-header-group !important; }
+          .print-area tr, .print-area td, .print-area th { page-break-inside: avoid !important; break-inside: avoid !important; }
+          .invoice-footer-banner { background: #A81C1C !important; background-image: linear-gradient(90deg, #A81C1C 0%, #1D3B4E 100%) !important; color: #ffffff !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; display: flex !important; margin-top: 14px !important; page-break-inside: avoid !important; }
         }
       `}</style>
       <div className="modal" style={{ width: 900, maxWidth: "98vw", maxHeight: "94vh", overflowY: "auto" }} onClick={e => e.stopPropagation()}>
@@ -20905,31 +20885,14 @@ function ProjectStatementPrintModal({ project, invoices = [], expenses = [], vou
     const printEl = printRef.current;
     if (!printEl) return;
     const pCode = (project.projectCode || project.id || "PRJ").replace(/[^a-zA-Z0-9]/g, "_");
-
-    const triggerPdf = () => {
-      if (window.html2pdf) {
-        const opt = {
-          margin: 8,
-          filename: `Project_Statement_${pCode}.pdf`,
-          image: { type: 'jpeg', quality: 0.98 },
-          html2canvas: { scale: 2, useCORS: true },
-          jsPDF: { unit: 'mm', format: (pageSize || "A4").toLowerCase(), orientation: "portrait" }
-        };
-        window.html2pdf().set(opt).from(printEl).save();
-      } else {
-        window.print();
-      }
-    };
-
-    if (window.html2pdf) {
-      triggerPdf();
-    } else {
-      const script = document.createElement("script");
-      script.src = "https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js";
-      script.onload = triggerPdf;
-      script.onerror = () => window.print();
-      document.head.appendChild(script);
-    }
+    exportElementToPDF({
+      element: printEl,
+      filename: `Project_Statement_${pCode}.pdf`,
+      pageSize,
+      pageOrientation: "portrait",
+      marginMm: 6,
+      continuationTitle: `AdPulse IMC (Private) Ltd — Project Statement (${project.name || pCode})`,
+    });
   };
 
   const handleExportExcel = () => {
@@ -20943,9 +20906,12 @@ function ProjectStatementPrintModal({ project, invoices = [], expenses = [], vou
         @media print {
           .no-print-header, .sidebar, .topbar, .btn, .mobile-toggle, .content, .main, .erp-root > .main, .erp-root > .sidebar, .erp-root > .topbar { display: none !important; }
           .modal-backdrop { background: none !important; padding: 0 !important; position: static !important; display: block !important; width: 100% !important; max-width: 100% !important; margin: 0 !important; }
-          .modal { box-shadow: none !important; border: none !important; width: 100% !important; max-width: 100% !important; margin: 0 !important; padding: 0 !important; }
-          .print-area { padding: 0 !important; border: none !important; min-height: 880px !important; display: flex !important; flex-direction: column !important; justify-content: space-between !important; }
-          .invoice-footer-banner { background: #A81C1C !important; background-image: linear-gradient(90deg, #A81C1C 0%, #1D3B4E 100%) !important; color: #ffffff !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; display: flex !important; margin-top: auto !important; }
+          .modal { box-shadow: none !important; border: none !important; width: 100% !important; max-width: 100% !important; margin: 0 !important; padding: 0 !important; max-height: none !important; overflow: visible !important; }
+          .print-area { padding: 0 !important; border: none !important; min-height: auto !important; height: auto !important; display: block !important; }
+          .print-area table { page-break-inside: auto !important; break-inside: auto !important; }
+          .print-area thead { display: table-header-group !important; }
+          .print-area tr, .print-area td, .print-area th { page-break-inside: avoid !important; break-inside: avoid !important; }
+          .invoice-footer-banner { background: #A81C1C !important; background-image: linear-gradient(90deg, #A81C1C 0%, #1D3B4E 100%) !important; color: #ffffff !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; display: flex !important; margin-top: 14px !important; page-break-inside: avoid !important; }
         }
       `}</style>
       <div className="modal" style={{ width: 900, maxWidth: "98vw", maxHeight: "94vh", overflowY: "auto" }} onClick={e => e.stopPropagation()}>
