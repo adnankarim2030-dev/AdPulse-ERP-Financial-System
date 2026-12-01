@@ -875,17 +875,20 @@ export default function ClientStatementView({
     const clientOp = Number(selectedClient.openingBalance) || 0;
     const clientBarterOp = selectedProjectId === "all" ? (Number(selectedClient.openingBarterBalance) || 0) : 0;
     const projectsOpTotal = clientProjects.reduce((s, p) => s + (Number(p.openingBalance) || 0), 0);
+    const projectsBarterOpTotal = clientProjects.reduce((s, p) => s + (Number(p.openingBarterBalance) || 0), 0);
 
     let cashOpening = selectedProjectId !== "all"
       ? (Number(selectedProjObj?.openingBalance) || 0)
       : (clientOp + projectsOpTotal);
-    let barterOpening = clientBarterOp;
+    let barterOpening = selectedProjectId !== "all"
+      ? (Number(selectedProjObj?.openingBarterBalance) || 0)
+      : (clientBarterOp + projectsBarterOpTotal);
 
     const openingRef = selectedProjObj ? `OB-${selectedProjObj.projectCode || "PRJ"}` : "OB-000";
     const openingLabel = selectedProjObj
-      ? `${selectedProjObj.name} — Project Opening Balance`
-      : projectsOpTotal > 0
-      ? `Opening Balance (Client: PKR ${clientOp.toLocaleString("en-US")} + Projects: PKR ${projectsOpTotal.toLocaleString("en-US")})`
+      ? `${selectedProjObj.name} — Project Opening Balance${Number(selectedProjObj.openingBarterBalance) > 0 ? ` (Cash: PKR ${(Number(selectedProjObj.openingBalance) || 0).toLocaleString("en-US")} | Barter: PKR ${Number(selectedProjObj.openingBarterBalance).toLocaleString("en-US")})` : ""}`
+      : (projectsOpTotal > 0 || projectsBarterOpTotal > 0)
+      ? `Opening Balance (Client: PKR ${(clientOp + clientBarterOp).toLocaleString("en-US")} + Projects: PKR ${(projectsOpTotal + projectsBarterOpTotal).toLocaleString("en-US")})`
       : "Opening Balance Brought Forward";
 
     // Prior Invoices before dateFrom (split into Cash vs Barter portions)
@@ -1285,11 +1288,13 @@ export default function ClientStatementView({
     };
   }, [selectedClient, clientProjects, selectedProjectId, selectedTxType, dateFrom, dateTo, invoices, vouchers, projects]);
 
-  // Project Summary Breakdown (includes Project Opening Balance!)
+  // Project Summary Breakdown (includes Project Cash & Barter Opening Balances!)
   const projectSummary = useMemo(() => {
     if (!selectedClient) return [];
     return clientProjects.map(p => {
-      const projOp = Number(p.openingBalance) || 0;
+      const projCashOp = Number(p.openingBalance) || 0;
+      const projBarterOp = Number(p.openingBarterBalance) || 0;
+      const projOp = projCashOp + projBarterOp;
       const projInvoices = invoices.filter(i => i.projectId === p.id);
       const projVouchers = vouchers.filter(v => v.projectId === p.id && (v.type === "RV" || v.type === "CV" || (v.type === "BV" && v.barterDirection !== "vendor")) && !(v.isPdc && v.pdcStatus !== "Cleared"));
       const invoiced = projOp + projInvoices.reduce((s, i) => s + (Number(i.totalAmount || i.amount) || 0), 0);
@@ -1300,6 +1305,8 @@ export default function ClientStatementView({
         type: p.type,
         value: Number(p.budget || p.contractValue) || projOp || 0,
         openingBalance: projOp,
+        openingCashBalance: projCashOp,
+        openingBarterBalance: projBarterOp,
         invoiced,
         received,
         outstanding: invoiced - received

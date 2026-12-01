@@ -33,7 +33,9 @@ export default function ProjectFinancialDashboard({
 
   // Financial Calculations
   const projectValue = Number(project.contractValue || project.budget) || 0;
-  const openingBalance = Number(project.openingBalance) || 0;
+  const openingCashBalance = Number(project.openingBalance) || 0;
+  const openingBarterBalance = Number(project.openingBarterBalance) || 0;
+  const openingBalance = openingCashBalance + openingBarterBalance;
   const totalInvoiced = projectInvoices.reduce((s, i) => s + (Number(i.totalAmount || i.amount) || 0), 0);
   const totalBilled = openingBalance + totalInvoiced;
   const totalReceived = projectReceipts.reduce((s, v) => s + (Number(v.amount) || 0), 0);
@@ -107,7 +109,13 @@ export default function ProjectFinancialDashboard({
           <div style={{ fontSize: 12, color: "var(--ink-muted)", fontWeight: 600 }}>Total Billed / Revenue</div>
           <div style={{ fontSize: 18, fontWeight: 900, color: "#0284C7", marginTop: 4 }}>{pkr(totalBilled)}</div>
           <div style={{ fontSize: 11, color: "#059669", marginTop: 4 }}>
-            Received: {pkr(totalReceived)} {openingBalance > 0 ? `· (OB: ${pkr(openingBalance)})` : ""}
+            Received: {pkr(totalReceived)}
+            {openingBalance > 0 && (
+              <>
+                {" "}· (OB: {pkr(openingBalance)}
+                {openingBarterBalance > 0 ? ` — Cash ${pkr(openingCashBalance)} + Barter ${pkr(openingBarterBalance)}` : ""})
+              </>
+            )}
           </div>
         </div>
 

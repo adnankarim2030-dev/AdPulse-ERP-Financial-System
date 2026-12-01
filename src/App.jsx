@@ -2232,8 +2232,24 @@ export default function App() {
   const projectStats = useMemo(() => {
     const map = {};
     projects.forEach(p => {
-      const opBal = Number(p.openingBalance) || 0;
-      map[p.id] = { openingBalance: opBal, billed: opBal, received: 0, cashReceived: 0, taxDeducted: 0, cost: 0, paidInvoicesTotal: 0 };
+      const opCash = Number(p.openingBalance) || 0;
+      const opBarter = Number(p.openingBarterBalance) || 0;
+      const opBal = opCash + opBarter;
+      map[p.id] = {
+        openingBalance: opCash,
+        openingBarterBalance: opBarter,
+        totalOpening: opBal,
+        billed: opBal,
+        cashBilled: opCash,
+        barterBilled: opBarter,
+        received: 0,
+        cashReceived: 0,
+        cashSettled: 0,
+        barterSettled: 0,
+        taxDeducted: 0,
+        cost: 0,
+        paidInvoicesTotal: 0
+      };
     });
 
     const resolveProjId = (item) => {
@@ -2255,7 +2271,11 @@ export default function App() {
       const pId = resolveProjId(inv);
       if (pId && map[pId]) {
         const invAmt = Number(inv.totalAmount || inv.amount) || 0;
+        const invBarter = (inv.applyBarter && Number(inv.barterAmount) > 0) ? Math.min(invAmt, Number(inv.barterAmount)) : 0;
+        const invCash = Math.max(0, invAmt - invBarter);
         map[pId].billed += invAmt;
+        map[pId].cashBilled += invCash;
+        map[pId].barterBilled += invBarter;
         if (inv.paid) map[pId].paidInvoicesTotal += invAmt;
       }
     });
@@ -2272,8 +2292,13 @@ export default function App() {
           const sst = Number(v.sstAmount !== undefined ? v.sstAmount : v.sstWithheld) || 0;
           const netAmt = (v.netAmount !== undefined && v.netAmount !== null && v.netAmount !== "") ? Number(v.netAmount) : Math.max(0, grossAmt - wht - sst);
           map[pId].received += grossAmt;
-          map[pId].cashReceived += netAmt;
-          map[pId].taxDeducted += (wht + sst);
+          if (isClientBarter) {
+            map[pId].barterSettled += grossAmt;
+          } else {
+            map[pId].cashSettled += grossAmt;
+            map[pId].cashReceived += netAmt;
+            map[pId].taxDeducted += (wht + sst);
+          }
         } else if ((v.type === "PV" || isVendorBarter) && !isPdcUnsettled) {
           const vAmt = Number(v.amount) || Number(v.netAmount) || 0;
           map[pId].cost += vAmt;
@@ -2290,14 +2315,23 @@ export default function App() {
       if (s.received === 0 && s.paidInvoicesTotal > 0) {
         s.received = s.paidInvoicesTotal;
         s.cashReceived = s.paidInvoicesTotal;
+        s.cashSettled = s.paidInvoicesTotal;
       }
     });
     return map;
   }, [projects, invoices, expenses, vouchers]);
 
   const projectsWithStats = useMemo(() => projects.map(p => {
-    const s = projectStats[p.id] || { billed: 0, received: 0, cost: 0 };
-    return { ...p, ...s, outstanding: s.billed - s.received, margin: s.billed - s.cost };
+    const s = projectStats[p.id] || { billed: 0, cashBilled: 0, barterBilled: 0, received: 0, cashSettled: 0, barterSettled: 0, cost: 0 };
+    return {
+      ...p,
+      ...s,
+      cashOutstanding: (s.cashBilled || 0) - (s.cashSettled || 0),
+      barterOutstanding: (s.barterBilled || 0) - (s.barterSettled || 0),
+      hasBarterTrack: Boolean(p.settlementMode === "barter" || p.settlementMode === "both" || (s.barterBilled || 0) > 0 || (s.barterSettled || 0) > 0),
+      outstanding: s.billed - s.received,
+      margin: s.billed - s.cost
+    };
   }), [projects, projectStats]);
 
   const projectTypeSummary = useMemo(() => {
@@ -3693,12 +3727,15 @@ export default function App() {
     });
   }
 
-  function createProject({ client, type, name, description, startDate, endDate, oohSites, totalOohSqft, printingItems, totalSqft, budget, openingBalance }) {
+  function createProject({ client, type, name, description, startDate, endDate, oohSites, totalOohSqft, printingItems, totalSqft, budget, openingBalance, openingBarterBalance, settlementMode }) {
     const nextNum = projects.length > 0 ? Math.max(...projects.map(p => parseInt((p.projectCode || "PRJ-000").split("-")[1] || 0))) + 1 : 1;
     const projectCode = "PRJ-" + String(nextNum).padStart(3, '0');
 
     const isPrintingType = type === "Printing & Installations" || type === "printing";
     const isOohType = type === "OOH Advertising" || type === "ooh";
+    const cashOb = Number(openingBalance) || 0;
+    const barterOb = Number(openingBarterBalance) || 0;
+    const resolvedMode = settlementMode || (cashOb > 0 && barterOb > 0 ? "both" : barterOb > 0 ? "barter" : "cash");
 
     const proj = {
       id: uid(),
@@ -3715,7 +3752,9 @@ export default function App() {
       printingItems: isPrintingType ? (printingItems || []) : [],
       totalSqft: isPrintingType ? (totalSqft || 0) : 0,
       budget: budget || 0,
-      openingBalance: Number(openingBalance) || 0
+      settlementMode: resolvedMode,
+      openingBalance: cashOb,
+      openingBarterBalance: barterOb
     };
     setProjects(list => [proj, ...list]);
     
@@ -3812,7 +3851,7 @@ export default function App() {
     setSelectedProjectId(proj.id);
     triggerSuccessPopup({
       title: "DONE — Project Created!",
-      message: `Project "${name}" for "${client}" has been registered and saved${Number(openingBalance) > 0 ? ` with Opening Balance of ${pkr(openingBalance)}` : ""}.`,
+      message: `Project "${name}" for "${client}" has been registered and saved${(cashOb + barterOb) > 0 ? ` (Opening — Cash: ${pkr(cashOb)}${barterOb > 0 ? ` | Barter: ${pkr(barterOb)}` : ""})` : ""}.`,
       code: projectCode,
       module: "Projects"
     });
@@ -3822,7 +3861,9 @@ export default function App() {
 
   function updateProject(updated) {
     const opBal = Number(updated.openingBalance) || 0;
-    const cleanUpdated = { ...updated, openingBalance: opBal };
+    const opBarterBal = Number(updated.openingBarterBalance) || 0;
+    const resolvedMode = updated.settlementMode || (opBal > 0 && opBarterBal > 0 ? "both" : opBarterBal > 0 ? "barter" : "cash");
+    const cleanUpdated = { ...updated, openingBalance: opBal, openingBarterBalance: opBarterBal, settlementMode: resolvedMode };
     setProjects(list => list.map(p => p.id === updated.id ? cleanUpdated : p));
     setInvoices(list => list.map(inv => {
       if (inv.projectId === updated.id) {
@@ -3844,7 +3885,7 @@ export default function App() {
     setEditingProject(null);
     triggerSuccessPopup({
       title: "DONE — Project Updated!",
-      message: `Project "${updated.name}" (${updated.client}) details have been saved${opBal > 0 ? ` (Opening Balance: ${pkr(opBal)})` : ""}.`,
+      message: `Project "${updated.name}" (${updated.client}) details have been saved${(opBal + opBarterBal) > 0 ? ` (Cash OB: ${pkr(opBal)}${opBarterBal > 0 ? ` | Barter OB: ${pkr(opBarterBal)}` : ""})` : ""}.`,
       code: updated.projectCode || "PRJ-UPDATED",
       module: "Projects"
     });
@@ -6389,6 +6430,7 @@ export default function App() {
                       const cCompNorm = (c.companyName || "").toLowerCase().trim();
                       const clientProjectsList = projects.filter(p => p.clientId === c.id || (p.client && p.client.toLowerCase().trim() === cNameNorm));
                       const projectsOpening = clientProjectsList.reduce((s, p) => s + (Number(p.openingBalance) || 0), 0);
+                      const projectsBarterOpening = clientProjectsList.reduce((s, p) => s + (Number(p.openingBarterBalance) || 0), 0);
                       const clientInvoices = invoices.filter(i => i.clientId === c.id || (i.client && i.client.toLowerCase().trim() === cNameNorm) || (i.projectId && clientProjectsList.some(p => p.id === i.projectId)));
                       const clientVouchers = vouchers.filter(v => {
                         if (v.clientId === c.id || (c.clientCode && v.clientId === c.clientCode)) return true;
@@ -6415,9 +6457,9 @@ export default function App() {
                       const totalClientPaymentsOut = clientVouchers.filter(v => v.type === "PV" && (v.payeeType === "client" || Boolean(v.clientId)) && !(v.isPdc && v.pdcStatus !== "Cleared")).reduce((s, v) => s + (Number(v.amount) || 0), 0);
                       const totalBarterReceived = clientVouchers.filter(v => v.type === "BV" && v.barterDirection !== "vendor").reduce((s, v) => s + (Number(v.amount) || 0), 0);
                       const cashOutstanding = (Number(c.openingBalance) || 0) + projectsOpening + totalCashInvoiced + totalClientPaymentsOut - totalCashReceived;
-                      const barterOutstanding = (Number(c.openingBarterBalance) || 0) + totalBarterInvoiced - totalBarterReceived;
+                      const barterOutstanding = (Number(c.openingBarterBalance) || 0) + projectsBarterOpening + totalBarterInvoiced - totalBarterReceived;
                       const outstanding = cashOutstanding + barterOutstanding;
-                      const hasBarterTrack = (Number(c.openingBarterBalance) || 0) > 0 || totalBarterInvoiced > 0 || totalBarterReceived > 0;
+                      const hasBarterTrack = (Number(c.openingBarterBalance) || 0) > 0 || projectsBarterOpening > 0 || totalBarterInvoiced > 0 || totalBarterReceived > 0;
 
                       return (
                         <tr key={c.id}>
@@ -6789,14 +6831,31 @@ export default function App() {
                         .map(p => (
                           <tr key={p.id}>
                             <td style={{ fontWeight: 600, color: "var(--ink)" }}>
-                              <div style={{ fontSize: 11, color: "var(--ink-light)", fontWeight: 500 }}>{p.projectCode}</div>
+                              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                                <span style={{ fontSize: 11, color: "var(--ink-light)", fontWeight: 500 }}>{p.projectCode}</span>
+                                {p.settlementMode === "barter" && (
+                                  <span style={{ fontSize: 10, fontWeight: 800, background: "#CCFBF1", color: "#0F766E", padding: "1px 6px", borderRadius: 10 }}>🤝 BARTER</span>
+                                )}
+                                {p.settlementMode === "both" && (
+                                  <span style={{ fontSize: 10, fontWeight: 800, background: "#FEF3C7", color: "#B45309", padding: "1px 6px", borderRadius: 10 }}>💵+🤝 CASH &amp; BARTER</span>
+                                )}
+                              </div>
                               <div>{p.name}</div>
                             </td>
                             <td style={{ color: "var(--ink-muted)" }}>{p.client}</td>
                             <td><ProjectTypeBadge type={p.type} /></td>
                             <td className="mono" style={{ fontSize: 12.5 }}>{fmtDate(p.startDate)} – {fmtDate(p.endDate)}</td>
                             <td><ProjectStatusBadge status={p.status} /></td>
-                            <td className="mono" style={{ textAlign: "right" }}>{pkr(p.billed)}</td>
+                            <td className="mono" style={{ textAlign: "right" }}>
+                              <div>{pkr(p.billed)}</div>
+                              {p.hasBarterTrack && (
+                                <div style={{ fontSize: 10.5, fontWeight: 700, marginTop: 2 }}>
+                                  <span style={{ color: "#0369A1" }}>Cash: {pkr(p.cashBilled || 0)}</span>
+                                  {" · "}
+                                  <span style={{ color: "#0F766E" }}>Barter: {pkr(p.barterBilled || 0)}</span>
+                                </div>
+                              )}
+                            </td>
                             <td className="mono" style={{ textAlign: "right", color: "var(--rose)" }}>{pkr(p.cost)}</td>
                             <td className="mono" style={{ textAlign: "right", fontWeight: 600, color: p.margin >= 0 ? "var(--jade)" : "var(--rose)" }}>{pkr(p.margin)}</td>
                             <td style={{ display: "flex", gap: 5 }}>
@@ -18227,7 +18286,20 @@ function ProjectModal({ initialData, projects = [], clients = [], onClose, onSub
   const [description, setDescription] = useState(initialData?.description || "");
   const [startDate, setStartDate] = useState(initialData?.startDate || TODAY_STR);
   const [endDate, setEndDate] = useState(initialData?.endDate || TODAY_STR);
+  const [settlementMode, setSettlementMode] = useState(() => {
+    if (initialData?.settlementMode) return initialData.settlementMode;
+    const hasCash = Number(initialData?.openingBalance) > 0;
+    const hasBarter = Number(initialData?.openingBarterBalance) > 0;
+    if (hasCash && hasBarter) return "both";
+    if (hasBarter) return "barter";
+    return "cash";
+  });
   const [openingBalance, setOpeningBalance] = useState(initialData?.openingBalance !== undefined ? initialData.openingBalance : "");
+  const [openingBarterBalance, setOpeningBarterBalance] = useState(initialData?.openingBarterBalance !== undefined ? initialData.openingBarterBalance : "");
+
+  const effectiveCashOb = settlementMode === "barter" ? 0 : (Number(openingBalance) || 0);
+  const effectiveBarterOb = settlementMode === "cash" ? 0 : (Number(openingBarterBalance) || 0);
+  const combinedOpening = effectiveCashOb + effectiveBarterOb;
 
   const valid = client && name && startDate && endDate;
 
@@ -18269,25 +18341,98 @@ function ProjectModal({ initialData, projects = [], clients = [], onClose, onSub
       <div className="field"><label>Project Title *</label><input value={name} onChange={e => setName(e.target.value)} placeholder="e.g. Q3 Brand Campaign" /></div>
       <div className="field"><label>Scope Note / Objective</label><input value={description} onChange={e => setDescription(e.target.value)} placeholder="Brief summary of creative scope" /></div>
 
-      <div className="field">
-        <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <span>Project Opening Balance / Previous Outstanding (PKR)</span>
-          <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>Initial balance (e.g. GFS Project Opening)</span>
+      {/* DEAL / SETTLEMENT MODE (CASH / BARTER / BOTH) */}
+      <div className="field" style={{ marginBottom: 12 }}>
+        <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+          <span>Project Settlement Mode (Cash / Barter)</span>
+          <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>Choose Cash, Barter, or Split Deal</span>
         </label>
-        <input
-          type="number"
-          value={openingBalance}
-          onChange={e => setOpeningBalance(e.target.value)}
-          placeholder="0"
-          className="mono"
-          style={{ fontWeight: 700 }}
-        />
-        {Number(openingBalance) > 0 && (
-          <div style={{ fontSize: 11.5, color: "#059669", fontWeight: 700, marginTop: 3 }}>
-            {pkr(openingBalance)} Starting Balance / Previous Billed
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
+          {[
+            { key: "cash", label: "💵 Cash Only", activeBg: "#0284C7", activeBorder: "#0284C7" },
+            { key: "barter", label: "🤝 Barter Only", activeBg: "#0F766E", activeBorder: "#0F766E" },
+            { key: "both", label: "💵 + 🤝 Cash & Barter", activeBg: "#B45309", activeBorder: "#B45309" }
+          ].map(opt => {
+            const active = settlementMode === opt.key;
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                className="btn"
+                onClick={() => setSettlementMode(opt.key)}
+                style={{
+                  justifyContent: "center",
+                  fontWeight: 700,
+                  fontSize: 12.5,
+                  padding: "7px 8px",
+                  background: active ? opt.activeBg : "var(--bg)",
+                  color: active ? "#FFFFFF" : "var(--ink)",
+                  borderColor: active ? opt.activeBorder : "var(--rule)"
+                }}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* PROJECT OPENING BALANCES (CASH & BARTER) */}
+      <div style={{ display: "grid", gridTemplateColumns: settlementMode === "both" ? "1fr 1fr" : "1fr", gap: 10, marginBottom: 10 }}>
+        {(settlementMode === "cash" || settlementMode === "both") && (
+          <div className="field" style={{ margin: 0 }}>
+            <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span style={{ color: "#0369A1", fontWeight: 700 }}>💵 Opening Cash Balance (PKR)</span>
+              {settlementMode === "cash" && <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>Previous Cash Outstanding</span>}
+            </label>
+            <input
+              type="number"
+              value={openingBalance}
+              onChange={e => setOpeningBalance(e.target.value)}
+              placeholder="0"
+              className="mono"
+              style={{ fontWeight: 700, borderColor: "rgba(2, 132, 199, 0.45)" }}
+            />
+            {effectiveCashOb > 0 && (
+              <div style={{ fontSize: 11.5, color: "#0369A1", fontWeight: 700, marginTop: 3 }}>
+                Cash OB: {pkr(effectiveCashOb)}
+              </div>
+            )}
+          </div>
+        )}
+
+        {(settlementMode === "barter" || settlementMode === "both") && (
+          <div className="field" style={{ margin: 0 }}>
+            <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span style={{ color: "#0F766E", fontWeight: 700 }}>🤝 Opening Barter Balance (PKR)</span>
+              {settlementMode === "barter" && <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>Previous Barter Outstanding</span>}
+            </label>
+            <input
+              type="number"
+              value={openingBarterBalance}
+              onChange={e => setOpeningBarterBalance(e.target.value)}
+              placeholder="0"
+              className="mono"
+              style={{ fontWeight: 700, borderColor: "rgba(15, 118, 110, 0.45)" }}
+            />
+            {effectiveBarterOb > 0 && (
+              <div style={{ fontSize: 11.5, color: "#0F766E", fontWeight: 700, marginTop: 3 }}>
+                Barter OB: {pkr(effectiveBarterOb)}
+              </div>
+            )}
           </div>
         )}
       </div>
+
+      {combinedOpening > 0 && (
+        <div style={{ background: "rgba(15, 118, 110, 0.08)", border: "1px solid rgba(15, 118, 110, 0.3)", borderRadius: 8, padding: "7px 11px", marginBottom: 12, fontSize: 12, fontWeight: 700, color: "#0F172A", display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
+          <span>Total Project Opening Outstanding:</span>
+          <span className="mono" style={{ color: "#0F766E" }}>
+            {pkr(combinedOpening)}
+            {settlementMode === "both" && ` (Cash: ${pkr(effectiveCashOb)} + Barter: ${pkr(effectiveBarterOb)})`}
+          </span>
+        </div>
+      )}
 
       <div style={{ display: "flex", gap: 10 }}>
         <div className="field" style={{ flex: 1 }}><label>Start Date</label><input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} /></div>
@@ -18295,9 +18440,32 @@ function ProjectModal({ initialData, projects = [], clients = [], onClose, onSub
       </div>
       <button className="btn btn-primary" style={{ width: "100%", justifyContent: "center", marginTop: 6 }} disabled={!valid}
         onClick={() => valid && onSubmit(initialData ? {
-          ...initialData, projectCode, client, type, name, description, startDate, endDate, openingBalance: Number(openingBalance) || 0
+          ...initialData,
+          projectCode,
+          client,
+          type,
+          name,
+          description,
+          startDate,
+          endDate,
+          settlementMode,
+          openingBalance: effectiveCashOb,
+          openingBarterBalance: effectiveBarterOb
         } : {
-          projectCode, client, type, name, description, startDate, endDate, openingBalance: Number(openingBalance) || 0, budget: 0, spent: 0, billed: 0, status: "Active"
+          projectCode,
+          client,
+          type,
+          name,
+          description,
+          startDate,
+          endDate,
+          settlementMode,
+          openingBalance: effectiveCashOb,
+          openingBarterBalance: effectiveBarterOb,
+          budget: 0,
+          spent: 0,
+          billed: 0,
+          status: "Active"
         })}>
         {initialData ? "Save Project Changes" : "Initialize Project"}
       </button>
@@ -18367,8 +18535,10 @@ function ProjectDetailModal({ project, invoices = [], expenses = [], vouchers = 
   }));
   const isOOH = project.type === "OOH Advertising";
 
-  // Build Project Account Ledger rows (Opening Balance + Invoices [Debit] + Receipt Vouchers w/ Tax Breakup [Credit])
-  const openingBal = Number(project.openingBalance) || 0;
+  // Build Project Account Ledger rows (Opening Balance [Cash + Barter] + Invoices [Debit] + Receipt Vouchers w/ Tax Breakup [Credit])
+  const openingCashBal = Number(project.openingBalance) || 0;
+  const openingBarterBal = Number(project.openingBarterBalance) || 0;
+  const openingBal = openingCashBal + openingBarterBal;
   const rawLedgerRows = [];
   invoices.forEach(inv => {
     const amt = Number(inv.totalAmount || inv.amount) || 0;
@@ -18503,16 +18673,41 @@ function ProjectDetailModal({ project, invoices = [], expenses = [], vouchers = 
         )}
 
         {openingBal > 0 && (
-          <div style={{ fontSize: 13, color: "#065F46", marginBottom: 14, background: "#D1FAE5", border: "1px solid #A7F3D0", padding: "8px 14px", borderRadius: 8, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span><strong>Project Opening Balance:</strong> Starting Billed / Previous Outstanding</span>
+          <div style={{ fontSize: 13, color: "#065F46", marginBottom: 14, background: "#D1FAE5", border: "1px solid #A7F3D0", padding: "8px 14px", borderRadius: 8, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+            <span>
+              <strong>Project Opening Balance:</strong> Starting Billed / Previous Outstanding
+              {openingBarterBal > 0 && (
+                <span style={{ marginLeft: 8, fontSize: 12, fontWeight: 700 }}>
+                  (💵 Cash: {pkr(openingCashBal)} · 🤝 Barter: {pkr(openingBarterBal)})
+                </span>
+              )}
+            </span>
             <span className="mono" style={{ fontWeight: 800, fontSize: 14 }}>{pkr(openingBal)}</span>
           </div>
         )}
 
         <div className="grid-kpi" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", marginBottom: 16 }}>
-          <KpiCard label="Total Billed" value={pkr(project.billed)} icon={FileText} accent="#0284C7" />
-          <KpiCard label="Total Received" value={pkr(project.received)} sub={project.taxDeducted > 0 ? `Cash ${pkr(project.cashReceived)} + Tax ${pkr(project.taxDeducted)}` : undefined} icon={CheckCircle2} accent="var(--jade)" />
-          <KpiCard label="Outstanding" value={pkr(project.outstanding)} icon={Landmark} accent="var(--amber)" />
+          <KpiCard
+            label="Total Billed"
+            value={pkr(project.billed)}
+            sub={project.hasBarterTrack ? `Cash ${pkr(project.cashBilled || 0)} · Barter ${pkr(project.barterBilled || 0)}` : undefined}
+            icon={FileText}
+            accent="#0284C7"
+          />
+          <KpiCard
+            label="Total Received"
+            value={pkr(project.received)}
+            sub={project.hasBarterTrack ? `Cash ${pkr(project.cashSettled || 0)} · Barter ${pkr(project.barterSettled || 0)}` : (project.taxDeducted > 0 ? `Cash ${pkr(project.cashReceived)} + Tax ${pkr(project.taxDeducted)}` : undefined)}
+            icon={CheckCircle2}
+            accent="var(--jade)"
+          />
+          <KpiCard
+            label="Outstanding"
+            value={pkr(project.outstanding)}
+            sub={project.hasBarterTrack ? `Cash ${pkr(project.cashOutstanding || 0)} · Barter ${pkr(project.barterOutstanding || 0)}` : undefined}
+            icon={Landmark}
+            accent="var(--amber)"
+          />
           <KpiCard label="Costs Out" value={pkr(project.cost)} icon={Coins} accent="var(--rose)" />
           <KpiCard label="Net Margin" value={pkr(project.margin)} icon={TrendingUp} accent={project.margin >= 0 ? "var(--jade)" : "var(--rose)"} />
         </div>
@@ -20793,7 +20988,9 @@ function ProjectStatementPrintModal({ project, invoices = [], expenses = [], vou
   const [pageSize, setPageSize] = useState("A4");
   const printRef = useRef(null);
 
-  const openingBal = Number(project.openingBalance) || 0;
+  const openingCashBal = Number(project.openingBalance) || 0;
+  const openingBarterBal = Number(project.openingBarterBalance) || 0;
+  const openingBal = openingCashBal + openingBarterBal;
   const pCore = (project.name || "").toLowerCase().replace(/^(gfs\s+)/i, "").trim();
   const isProjItem = (item) => {
     if (!item) return false;
@@ -20999,7 +21196,7 @@ function ProjectStatementPrintModal({ project, invoices = [], expenses = [], vou
             </div>
 
             {/* PROJECT LEDGER TABLE (OPENING + INVOICES + RECEIPTS + RUNNING BALANCE) */}
-            <table style={{ width: "100%", borderCollapse: "collapse", marginBottom: 12, fontSize: 9.2, tableLayout: "fixed" }}>
+            <table data-main-ledger-table="true" style={{ width: "100%", borderCollapse: "collapse", marginBottom: 12, fontSize: 9.2, tableLayout: "fixed" }}>
               <colgroup>
                 <col style={{ width: "12%" }} />
                 <col style={{ width: "13%" }} />
@@ -21025,7 +21222,14 @@ function ProjectStatementPrintModal({ project, invoices = [], expenses = [], vou
                   <td style={{ border: "1px solid #000", padding: "5px 3px", textAlign: "center", fontSize: 8.8 }}>{fmtDate(project.startDate)}</td>
                   <td style={{ border: "1px solid #000", padding: "5px 3px", textAlign: "center", fontFamily: "monospace", fontSize: 8.5 }}>OB-{project.projectCode || "PRJ"}</td>
                   <td style={{ border: "1px solid #000", padding: "5px 3px", textAlign: "center", fontSize: 8.5 }}>Opening Bal.</td>
-                  <td style={{ border: "1px solid #000", padding: "5px 5px", fontSize: 8.8 }}>Starting Project Opening Balance</td>
+                  <td style={{ border: "1px solid #000", padding: "5px 5px", fontSize: 8.8 }}>
+                    Starting Project Opening Balance
+                    {openingBarterBal > 0 && (
+                      <div style={{ fontSize: 7.8, color: "#0F766E", marginTop: 1 }}>
+                        Cash OB: {pkr(openingCashBal)} | Barter OB: {pkr(openingBarterBal)}
+                      </div>
+                    )}
+                  </td>
                   <td style={{ border: "1px solid #000", padding: "5px 3px", textAlign: "right", fontSize: 8.8 }}>{openingBal > 0 ? pkr(openingBal) : "—"}</td>
                   <td style={{ border: "1px solid #000", padding: "5px 3px", textAlign: "right", fontSize: 8.8 }}>—</td>
                   <td style={{ border: "1px solid #000", padding: "5px 3px", textAlign: "right", fontWeight: 800, fontSize: 9 }}>{pkr(openingBal)}</td>
