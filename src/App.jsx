@@ -1364,6 +1364,36 @@ export default function App() {
   const [selectedVendorId, setSelectedVendorId] = useState(null);
   const [activeStatementVendorId, setActiveStatementVendorId] = useState(null);
   const [vendorSearchQuery, setVendorSearchQuery] = useState("");
+  const [invoiceSearchQuery, setInvoiceSearchQuery] = useState("");
+  const [highlightedSearchId, setHighlightedSearchId] = useState(null);
+
+  // Alphabetical (A -> Z) Master Lists for Clients & Vendors across all tables & dropdowns
+  const sortedClients = useMemo(
+    () => [...clients].sort((a, b) => (a.name || "").trim().localeCompare((b.name || "").trim(), undefined, { sensitivity: "base" })),
+    [clients]
+  );
+  const sortedVendors = useMemo(
+    () => [...vendors].sort((a, b) => (a.name || "").trim().localeCompare((b.name || "").trim(), undefined, { sensitivity: "base" })),
+    [vendors]
+  );
+
+  // Smoothly scroll & briefly highlight a specific record clicked from Global Search
+  useEffect(() => {
+    if (!highlightedSearchId) return;
+    const scrollTimer = setTimeout(() => {
+      const el = document.querySelector(`[data-record-id="${highlightedSearchId}"]`);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }, 120);
+    const clearTimer = setTimeout(() => {
+      setHighlightedSearchId(null);
+    }, 6000);
+    return () => {
+      clearTimeout(scrollTimer);
+      clearTimeout(clearTimer);
+    };
+  }, [highlightedSearchId, tab]);
 
   const [duplicateDocWarning, setDuplicateDocWarning] = useState(null);
   const [showInvoiceForm, setShowInvoiceForm] = useState(false);
@@ -4951,19 +4981,51 @@ export default function App() {
 
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
             <GlobalSearchBar
-              clients={clients}
-              vendors={vendors}
+              clients={sortedClients}
+              vendors={sortedVendors}
               projects={projects}
               invoices={invoices}
               govtInvoices={govtInvoices}
+              purchaseOrders={purchaseOrders}
+              releaseOrders={releaseOrders}
               expenses={expenses}
               vouchers={vouchers}
               documents={documents}
               onNavigate={(targetTab, item) => {
                 setTab(targetTab);
-                if (targetTab === "clients" && item?.id) setSelectedClientId(item.id);
-                if (targetTab === "vendors" && item?.id) setSelectedVendorId(item.id);
-                if (targetTab === "projects" && item?.id) setSelectedProjectId(item.id);
+                if (!item) return;
+                if (targetTab === "clients" && item.id) {
+                  setClientSearchQuery(item.name || "");
+                  setSelectedClientId(item.id);
+                  setActiveStatementClientId(item.id);
+                  setHighlightedSearchId(item.id);
+                } else if (targetTab === "vendors" && item.id) {
+                  setVendorSearchQuery(item.name || "");
+                  setSelectedVendorId(item.id);
+                  setActiveStatementVendorId(item.id);
+                  setHighlightedSearchId(item.id);
+                } else if (targetTab === "projects" && item.id) {
+                  setSelectedProjectId(item.id);
+                  setHighlightedSearchId(item.id);
+                } else if (targetTab === "vouchers") {
+                  setVoucherTypeFilter("all");
+                  setVoucherSearchQuery(item.voucherNo || item.party || "");
+                  setHighlightedSearchId(item.id);
+                } else if (targetTab === "invoices") {
+                  setInvoiceSearchQuery(cleanInvoiceNo(item.invoiceNo || item.id) || item.client || "");
+                  setHighlightedSearchId(item.id);
+                } else if (targetTab === "govt-clients") {
+                  setPrintingGovtInvoice(item);
+                  setHighlightedSearchId(item.id);
+                } else if (targetTab === "expenses") {
+                  setExpenseVendorFilter("all");
+                  setExpenseCategoryFilter("all");
+                  setExpenseStatusFilter("all");
+                  setExpenseSearchQuery(item.refNo || item.expenseNo || item.description || item.vendor || "");
+                  setHighlightedSearchId(item.id);
+                } else if (targetTab === "purchase-orders" || targetTab === "release-orders") {
+                  setHighlightedSearchId(item.id);
+                }
               }}
             />
             {/* Text Size Switcher (A- / A+) for comfortable readability */}
@@ -6406,8 +6468,16 @@ export default function App() {
                       value={clientSearchQuery}
                       onChange={e => setClientSearchQuery(e.target.value)}
                     />
+                    {clientSearchQuery && (
+                      <button type="button" className="btn" style={{ padding: "3px 8px", fontSize: 11.5 }} onClick={() => setClientSearchQuery("")}>
+                        ✕ Clear
+                      </button>
+                    )}
                   </div>
-                  <span style={{ fontSize: 12, color: "var(--ink-muted)" }}>{clients.length} Registered Clients</span>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <span className="badge-mini" style={{ background: "rgba(2, 132, 199, 0.1)", color: "#0284C7", fontWeight: 700, fontSize: 11 }}>Sorted A → Z</span>
+                    <span style={{ fontSize: 12, color: "var(--ink-muted)" }}>{clients.length} Registered Clients</span>
+                  </div>
                 </div>
 
                 <table className="table" style={{ margin: 0 }}>
@@ -6425,7 +6495,17 @@ export default function App() {
                     </tr>
                   </thead>
                   <tbody>
-                    {clients.filter(c => !clientSearchQuery || c.name.toLowerCase().includes(clientSearchQuery.toLowerCase()) || (c.companyName && c.companyName.toLowerCase().includes(clientSearchQuery.toLowerCase())) || (c.phone && c.phone.includes(clientSearchQuery))).map(c => {
+                    {sortedClients.filter(c => {
+                      if (!clientSearchQuery) return true;
+                      const q = clientSearchQuery.toLowerCase().trim();
+                      return (
+                        (c.name && c.name.toLowerCase().includes(q)) ||
+                        (c.companyName && c.companyName.toLowerCase().includes(q)) ||
+                        (c.clientCode && c.clientCode.toLowerCase().includes(q)) ||
+                        (c.phone && c.phone.toLowerCase().includes(q)) ||
+                        (c.ntn && c.ntn.toLowerCase().includes(q))
+                      );
+                    }).map(c => {
                       const cNameNorm = (c.name || "").toLowerCase().trim();
                       const cCompNorm = (c.companyName || "").toLowerCase().trim();
                       const clientProjectsList = projects.filter(p => p.clientId === c.id || (p.client && p.client.toLowerCase().trim() === cNameNorm));
@@ -6566,8 +6646,16 @@ export default function App() {
                       value={vendorSearchQuery}
                       onChange={e => setVendorSearchQuery(e.target.value)}
                     />
+                    {vendorSearchQuery && (
+                      <button type="button" className="btn" style={{ padding: "3px 8px", fontSize: 11.5 }} onClick={() => setVendorSearchQuery("")}>
+                        ✕ Clear
+                      </button>
+                    )}
                   </div>
-                  <span style={{ fontSize: 12, color: "var(--ink-muted)" }}>{vendors.length} Registered Vendors</span>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <span className="badge-mini" style={{ background: "rgba(217, 119, 6, 0.12)", color: "#B45309", fontWeight: 700, fontSize: 11 }}>Sorted A → Z</span>
+                    <span style={{ fontSize: 12, color: "var(--ink-muted)" }}>{vendors.length} Registered Vendors</span>
+                  </div>
                 </div>
 
                 <table className="table" style={{ margin: 0 }}>
@@ -6585,7 +6673,17 @@ export default function App() {
                     </tr>
                   </thead>
                   <tbody>
-                    {vendors.filter(v => !vendorSearchQuery || v.name.toLowerCase().includes(vendorSearchQuery.toLowerCase()) || (v.companyName && v.companyName.toLowerCase().includes(vendorSearchQuery.toLowerCase()))).map(v => {
+                    {sortedVendors.filter(v => {
+                      if (!vendorSearchQuery) return true;
+                      const q = vendorSearchQuery.toLowerCase().trim();
+                      return (
+                        (v.name && v.name.toLowerCase().includes(q)) ||
+                        (v.companyName && v.companyName.toLowerCase().includes(q)) ||
+                        (v.vendorCode && v.vendorCode.toLowerCase().includes(q)) ||
+                        (v.phone && v.phone.toLowerCase().includes(q)) ||
+                        (v.ntn && v.ntn.toLowerCase().includes(q))
+                      );
+                    }).map(v => {
                       const vNameNorm = (v.name || "").toLowerCase().trim();
                       const vCompNorm = (v.companyName || "").toLowerCase().trim();
                       const matchesVendor = (item) => {
@@ -6889,14 +6987,31 @@ export default function App() {
                 <button className="btn btn-primary" onClick={() => setShowInvoiceForm(true)}><Plus size={14} /> New Invoice</button>
               </div>
 
-              <div className="card" style={{ padding: "12px 16px", marginBottom: 16, display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
+              <div className="card" style={{ padding: "12px 16px", marginBottom: 16, display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end" }}>
+                <div className="field" style={{ margin: 0, flex: 1.4, minWidth: 220 }}>
+                  <label>Search Invoice #, Client, or Description</label>
+                  <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                    <input
+                      type="text"
+                      value={invoiceSearchQuery}
+                      onChange={e => setInvoiceSearchQuery(e.target.value)}
+                      placeholder="e.g. INV-26-001, Client Name..."
+                      style={{ flex: 1 }}
+                    />
+                    {invoiceSearchQuery && (
+                      <button type="button" className="btn" style={{ padding: "6px 10px", fontSize: 12 }} onClick={() => setInvoiceSearchQuery("")}>
+                        ✕ Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
                 <div className="field" style={{ margin: 0, flex: 1, minWidth: 200 }}>
                   <label>Select Client to Print Statement</label>
                   <select value="" onChange={e => {
                     if (e.target.value) setClientStatementClient(e.target.value);
                   }}>
                     <option value="" disabled>-- Select Client --</option>
-                    {[...new Set(invoices.map(i => i.client))].map(c => <option key={c} value={c}>{c}</option>)}
+                    {[...new Set(invoices.map(i => i.client).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" })).map(c => <option key={c} value={c}>{c}</option>)}
                   </select>
                 </div>
               </div>
@@ -6911,8 +7026,22 @@ export default function App() {
                       </tr>
                     </thead>
                     <tbody>
-                      {invoicesWithStatus.map(inv => (
-                        <tr key={inv.id}>
+                      {invoicesWithStatus.filter(inv => {
+                        if (!invoiceSearchQuery) return true;
+                        const q = invoiceSearchQuery.toLowerCase().trim();
+                        const invCode = cleanInvoiceNo(inv.invoiceNo || inv.id || "").toLowerCase();
+                        return (
+                          invCode.includes(q) ||
+                          (inv.invoiceNo && inv.invoiceNo.toLowerCase().includes(q)) ||
+                          (inv.client && inv.client.toLowerCase().includes(q)) ||
+                          (inv.description && inv.description.toLowerCase().includes(q))
+                        );
+                      }).map(inv => (
+                        <tr
+                          key={inv.id}
+                          data-record-id={inv.id}
+                          style={highlightedSearchId === inv.id ? { background: "rgba(2, 132, 199, 0.14)", outline: "2px solid #0284C7" } : undefined}
+                        >
                           <td style={{ fontWeight: 600 }}>{inv.client}</td>
                           <td style={{ color: "var(--ink-muted)" }}>{inv.description}</td>
                           <td>{inv.projectId ? <ProjectTypeBadge type={projects.find(p => p.id === inv.projectId)?.type} /> : <span style={{ color: "var(--ink-muted)" }}>—</span>}</td>
@@ -7567,7 +7696,11 @@ export default function App() {
                               const glKey = exp.accountKey || getGLAccountKeyForSubcategory(exp.category, exp.subcategory);
                               const glObj = ACCOUNTS[glKey] || ACCOUNTS.expense;
                               return (
-                                <tr key={exp.id}>
+                                <tr
+                                  key={exp.id}
+                                  data-record-id={exp.id}
+                                  style={highlightedSearchId === exp.id ? { background: "rgba(217, 119, 6, 0.14)", outline: "2px solid #D97706" } : undefined}
+                                >
                                   <td style={{ fontWeight: 600 }}>
                                     {exp.vendor}
                                     {exp.refNo && <div style={{ fontSize: 11, color: "var(--ink-muted)", fontFamily: "monospace" }}>Ref: {exp.refNo}</div>}
@@ -7685,7 +7818,11 @@ export default function App() {
                     </thead>
                     <tbody>
                       {releaseOrders.map(ro => (
-                        <tr key={ro.id}>
+                        <tr
+                          key={ro.id}
+                          data-record-id={ro.id}
+                          style={highlightedSearchId === ro.id ? { background: "rgba(15, 118, 110, 0.14)", outline: "2px solid #0F766E" } : undefined}
+                        >
                           <td className="mono" style={{ fontWeight: 700, color: "var(--primary)" }}>
                             {ro.roNumber || `RO-${ro.id.slice(0, 4).toUpperCase()}`}
                           </td>
@@ -7820,7 +7957,11 @@ export default function App() {
                     </thead>
                     <tbody>
                       {purchaseOrders.map(po => (
-                        <tr key={po.id}>
+                        <tr
+                          key={po.id}
+                          data-record-id={po.id}
+                          style={highlightedSearchId === po.id ? { background: "rgba(15, 118, 110, 0.14)", outline: "2px solid #0F766E" } : undefined}
+                        >
                           <td className="mono" style={{ fontWeight: 700 }}>{po.poNumber || `PO-${po.id.slice(0,4).toUpperCase()}`}</td>
                           <td style={{ fontWeight: 600 }}>{po.vendor}</td>
                           <td>{po.projectId ? (projects.find(p => p.id === po.projectId)?.name || "—") : <span style={{ color: "var(--ink-muted)" }}>—</span>}</td>
@@ -9541,14 +9682,21 @@ export default function App() {
                 ))}
               </div>
 
-              <div style={{ position: "relative", minWidth: 240 }}>
-                <Search size={14} style={{ position: "absolute", left: 10, top: 10, color: "var(--ink-muted)" }} />
-                <input
-                  value={voucherSearchQuery}
-                  onChange={e => setVoucherSearchQuery(e.target.value)}
-                  placeholder="Search voucher #, party, instrument, mode…"
-                  style={{ paddingLeft: 30, fontSize: 12.5, height: 34, width: "100%" }}
-                />
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <div style={{ position: "relative", minWidth: 240 }}>
+                  <Search size={14} style={{ position: "absolute", left: 10, top: 10, color: "var(--ink-muted)" }} />
+                  <input
+                    value={voucherSearchQuery}
+                    onChange={e => setVoucherSearchQuery(e.target.value)}
+                    placeholder="Search voucher #, party, instrument, mode…"
+                    style={{ paddingLeft: 30, fontSize: 12.5, height: 34, width: "100%" }}
+                  />
+                </div>
+                {voucherSearchQuery && (
+                  <button type="button" className="btn" style={{ padding: "5px 9px", fontSize: 11.5 }} onClick={() => setVoucherSearchQuery("")}>
+                    ✕ Clear
+                  </button>
+                )}
               </div>
             </div>
 
@@ -9611,7 +9759,11 @@ export default function App() {
                         const typeColor = isPV ? "#D97706" : isRV ? "#059669" : isBV ? "#0F766E" : isCV ? "#0284C7" : "#475569";
 
                         return (
-                          <tr key={v.id}>
+                          <tr
+                            key={v.id}
+                            data-record-id={v.id}
+                            style={highlightedSearchId === v.id ? { background: "rgba(5, 150, 105, 0.14)", outline: "2px solid #059669" } : undefined}
+                          >
                             <td className="mono" style={{ fontWeight: 700, color: typeColor }}>{v.voucherNo}</td>
                             <td>
                               <span className="badge-mini" style={{ background: typeBg, color: typeColor, border: `1px solid ${typeColor}` }}>
@@ -10778,28 +10930,28 @@ export default function App() {
       {showAddUserForm && <UserModal onClose={() => setShowAddUserForm(false)} onSubmit={handleAddUser} />}
       {editingUser && <UserModal initialData={editingUser} onClose={() => setEditingUser(null)} onSubmit={handleUpdateUser} />}
 
-      {showInvoiceForm && <InvoiceModal projects={projects} clients={clients} invoices={invoices} onClose={() => setShowInvoiceForm(false)} onSubmit={addInvoice} />}
-      {editingInvoice && <InvoiceModal initialData={editingInvoice} projects={projects} clients={clients} invoices={invoices} onClose={() => setEditingInvoice(null)} onSubmit={updateInvoice} />}
+      {showInvoiceForm && <InvoiceModal projects={projects} clients={sortedClients} invoices={invoices} onClose={() => setShowInvoiceForm(false)} onSubmit={addInvoice} />}
+      {editingInvoice && <InvoiceModal initialData={editingInvoice} projects={projects} clients={sortedClients} invoices={invoices} onClose={() => setEditingInvoice(null)} onSubmit={updateInvoice} />}
 
-      {showExpenseForm && <ExpenseModal projects={projects} vendors={vendors} expenses={expenses} bankAccounts={bankAccounts} onClose={() => setShowExpenseForm(false)} onSubmit={addExpense} />}
-      {editingExpense && <ExpenseModal initialData={editingExpense} projects={projects} vendors={vendors} expenses={expenses} bankAccounts={bankAccounts} onClose={() => setEditingExpense(null)} onSubmit={updateExpense} />}
+      {showExpenseForm && <ExpenseModal projects={projects} vendors={sortedVendors} expenses={expenses} bankAccounts={bankAccounts} onClose={() => setShowExpenseForm(false)} onSubmit={addExpense} />}
+      {editingExpense && <ExpenseModal initialData={editingExpense} projects={projects} vendors={sortedVendors} expenses={expenses} bankAccounts={bankAccounts} onClose={() => setEditingExpense(null)} onSubmit={updateExpense} />}
       {showCategoryManager && <ExpenseCategoryManagerModal onClose={() => setShowCategoryManager(false)} />}
 
 
       {payingExpenseId && <PayExpenseModal expense={expenses.find(e => e.id === payingExpenseId)} bankAccounts={bankAccounts} onClose={() => setPayingExpenseId(null)} onSubmit={(id, via, date, bankId) => { payExpense(id, via, date, bankId); setPayingExpenseId(null); }} />}
 
-      {showROForm && <ROModal projects={projects} vendors={vendors} clients={clients} releaseOrders={releaseOrders} onClose={() => setShowROForm(false)} onSubmit={addRO} />}
-      {editingRO && <ROModal initialData={editingRO} projects={projects} vendors={vendors} clients={clients} releaseOrders={releaseOrders} onClose={() => setEditingRO(null)} onSubmit={updateRO} />}
+      {showROForm && <ROModal projects={projects} vendors={sortedVendors} clients={sortedClients} releaseOrders={releaseOrders} onClose={() => setShowROForm(false)} onSubmit={addRO} />}
+      {editingRO && <ROModal initialData={editingRO} projects={projects} vendors={sortedVendors} clients={sortedClients} releaseOrders={releaseOrders} onClose={() => setEditingRO(null)} onSubmit={updateRO} />}
 
-      {showPOForm && <POModal projects={projects} vendors={vendors} purchaseOrders={purchaseOrders} onClose={() => setShowPOForm(false)} onSubmit={addPO} />}
-      {editingPO && <POModal initialData={editingPO} projects={projects} vendors={vendors} purchaseOrders={purchaseOrders} onClose={() => setEditingPO(null)} onSubmit={updatePO} />}
+      {showPOForm && <POModal projects={projects} vendors={sortedVendors} purchaseOrders={purchaseOrders} onClose={() => setShowPOForm(false)} onSubmit={addPO} />}
+      {editingPO && <POModal initialData={editingPO} projects={projects} vendors={sortedVendors} purchaseOrders={purchaseOrders} onClose={() => setEditingPO(null)} onSubmit={updatePO} />}
       {payingPOId && <PayPOModal po={purchaseOrders.find(p => p.id === payingPOId)} bankAccounts={bankAccounts} onClose={() => setPayingPOId(null)} onSubmit={(id, via, date, bankId) => { payPO(id, via, date, bankId); setPayingPOId(null); }} />}
 
       {showVoucherForm && (
         <VoucherModal
           projects={projects}
-          clients={clients}
-          vendors={vendors}
+          clients={sortedClients}
+          vendors={sortedVendors}
           expenses={expenses}
           purchaseOrders={purchaseOrders}
           releaseOrders={releaseOrders}
@@ -10969,8 +11121,8 @@ export default function App() {
           onClose={() => setProjectStatementId(null)}
         />
       )}
-      {showProjectForm && <ProjectModal projects={projects} clients={clients} onClose={() => setShowProjectForm(false)} onSubmit={createProject} />}
-      {editingProject && <ProjectModal initialData={editingProject} projects={projects} clients={clients} onClose={() => setEditingProject(null)} onSubmit={updateProject} />}
+      {showProjectForm && <ProjectModal projects={projects} clients={sortedClients} onClose={() => setShowProjectForm(false)} onSubmit={createProject} />}
+      {editingProject && <ProjectModal initialData={editingProject} projects={projects} clients={sortedClients} onClose={() => setEditingProject(null)} onSubmit={updateProject} />}
 
       {billingModalProject && <ProjectBillingModal project={billingModalProject} onClose={() => setBillingModalProject(null)} onSubmit={addProjectBilling} />}
       {costModalProject && <ProjectCostModal project={costModalProject} onClose={() => setCostModalProject(null)} onSubmit={addProjectCost} />}

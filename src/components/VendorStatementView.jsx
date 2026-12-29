@@ -1373,9 +1373,9 @@ export default function VendorStatementView({
           <div>
             <label className="form-label">Select Vendor *</label>
             <select className="form-select" value={activeVendorId} onChange={e => { setActiveVendorId(e.target.value); if (onSelectVendor) onSelectVendor(e.target.value); }}>
-              {vendors.map(v => (
+              {[...vendors].sort((a, b) => (a.name || "").trim().localeCompare((b.name || "").trim(), undefined, { sensitivity: "base" })).map(v => (
                 <option key={v.id} value={v.id}>
-                  {v.vendorCode || v.id} — {v.name} ({v.companyName || "No Company"})
+                  {v.name} ({v.vendorCode || v.id}{v.companyName && v.companyName !== v.name ? ` — ${v.companyName}` : ""})
                 </option>
               ))}
             </select>

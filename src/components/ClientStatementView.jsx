@@ -1360,9 +1360,9 @@ export default function ClientStatementView({
           <div>
             <label className="form-label">Select Client *</label>
             <select className="form-select" value={activeClientId} onChange={e => { setActiveClientId(e.target.value); setSelectedProjectId("all"); if (onSelectClient) onSelectClient(e.target.value); }}>
-              {clients.map(c => (
+              {[...clients].sort((a, b) => (a.name || "").trim().localeCompare((b.name || "").trim(), undefined, { sensitivity: "base" })).map(c => (
                 <option key={c.id} value={c.id}>
-                  {c.clientCode || c.id} — {c.name} ({c.companyName || "No Company"})
+                  {c.name} ({c.clientCode || c.id}{c.companyName && c.companyName !== c.name ? ` — ${c.companyName}` : ""})
                 </option>
               ))}
             </select>
